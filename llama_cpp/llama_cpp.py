@@ -226,6 +226,8 @@ class LlamaVocabType(enum.IntEnum):
 #     LLAMA_VOCAB_PRE_TYPE_NEMOTRON_3_5_EMBD = 64,
 #     LLAMA_VOCAB_PRE_TYPE_SOPRANO           = 65,
 #     LLAMA_VOCAB_PRE_TYPE_TEKKEN_NUM3       = 66,
+#     LLAMA_VOCAB_PRE_TYPE_ZONOS3            = 67,
+#     LLAMA_VOCAB_PRE_TYPE_RAON              = 68,
 # };
 class llama_vocab_pre_type(enum.IntEnum):
     LLAMA_VOCAB_PRE_TYPE_DEFAULT = 0
@@ -295,6 +297,8 @@ class llama_vocab_pre_type(enum.IntEnum):
     LLAMA_VOCAB_PRE_TYPE_NEMOTRON_3_5_EMBD = 64
     LLAMA_VOCAB_PRE_TYPE_SOPRANO = 65
     LLAMA_VOCAB_PRE_TYPE_TEKKEN_NUM3 = 66
+    LLAMA_VOCAB_PRE_TYPE_ZONOS3 = 67
+    LLAMA_VOCAB_PRE_TYPE_RAON = 68
 
 
 

@@ -209,6 +209,13 @@ class GGMLType(enum.IntEnum):
     GGML_TYPE_COUNT = 44
 
 
+# GGML_API bool ggml_needs_scale(enum ggml_type type);
+@ggml_base_function("ggml_needs_scale", [ctypes.c_int], ctypes.c_bool, required=False)
+def ggml_needs_scale(type: int, /) -> bool:
+    """Return whether matrix multiplication requires a separate scale for this weight type."""
+    ...
+
+
 class ggml_fp8_e4m3_t(ctypes.Structure):
     """OCP FP8 E4M3 storage; bits are not a Python floating-point value."""
 
@@ -827,6 +834,38 @@ ggml_tensor._fields_ = [
 ]
 
 
+# GGML_API struct ggml_tensor * ggml_mul_mat_ext(
+#         struct ggml_context * ctx, struct ggml_tensor * a, struct ggml_tensor * b,
+#         struct ggml_tensor * scale_weight, struct ggml_tensor * scale_activations);
+@ggml_base_function(
+    "ggml_mul_mat_ext", [ggml_context_p] + [ggml_tensor_p] * 4, ggml_tensor_p, required=False,
+)
+def ggml_mul_mat_ext(ctx, a, b, scale_weight, scale_activations):
+    """Build a matrix product with an F32 scalar or per-output-channel weight scale.
+
+    Pass None for an unused scale. Weights for which ggml_needs_scale is true
+    require scale_weight. The optional activation scale is an F32 scalar.
+    """
+    ...
+
+
+# GGML_API struct ggml_tensor * ggml_mul_mat_id_ext(
+#         struct ggml_context * ctx, struct ggml_tensor * as, struct ggml_tensor * b,
+#         struct ggml_tensor * ids, struct ggml_tensor * scale_weight,
+#         struct ggml_tensor * scale_activations);
+@ggml_base_function(
+    "ggml_mul_mat_id_ext", [ggml_context_p] + [ggml_tensor_p] * 5, ggml_tensor_p, required=False,
+)
+def ggml_mul_mat_id_ext(ctx, experts, b, ids, scale_weight, scale_activations):
+    """Build a matrix product with experts selected by I32 ids.
+
+    F32 weight scales may be scalar, per expert, or per output channel and expert.
+    Weights for which ggml_needs_scale is true require scale_weight. The optional
+    F32 activation scale may be scalar or per expert. Pass None for unused scales.
+    """
+    ...
+
+
 @ggml_base_function(
     "ggml_flash_attn_ext_rows",
     [ggml_context_p, ggml_tensor_p, ggml_tensor_p, ggml_tensor_p,
@@ -936,6 +975,98 @@ def ggml_set_zero(
     Memset tensor data to zero
     """
     ...
+
+
+# enum ggml_op_pool {
+#     GGML_OP_POOL_MAX,
+#     GGML_OP_POOL_AVG,
+#     GGML_OP_POOL_COUNT,
+# };
+class GGMLOpPool(enum.IntEnum):
+    GGML_OP_POOL_MAX = 0
+    GGML_OP_POOL_AVG = 1
+    GGML_OP_POOL_COUNT = 2
+
+
+# enum ggml_scale_mode {
+#     GGML_SCALE_MODE_NEAREST  = 0,
+#     GGML_SCALE_MODE_BILINEAR = 1,
+#     GGML_SCALE_MODE_BICUBIC  = 2,
+#     GGML_SCALE_MODE_COUNT = 3
+# };
+class GGMLScaleMode(enum.IntEnum):
+    GGML_SCALE_MODE_NEAREST = 0
+    GGML_SCALE_MODE_BILINEAR = 1
+    GGML_SCALE_MODE_BICUBIC = 2
+    GGML_SCALE_MODE_COUNT = 3
+
+
+# enum ggml_scale_flag {
+#     GGML_SCALE_FLAG_ALIGN_CORNERS = (1 << 8),
+#     GGML_SCALE_FLAG_ANTIALIAS     = (1 << 9),
+# };
+class GGMLScaleFlag(enum.IntFlag):
+    GGML_SCALE_FLAG_ALIGN_CORNERS = 1 << 8
+    GGML_SCALE_FLAG_ANTIALIAS = 1 << 9
+
+
+# enum ggml_sort_order {
+#     GGML_SORT_ORDER_ASC,
+#     GGML_SORT_ORDER_DESC,
+# };
+class GGMLSortOrder(enum.IntEnum):
+    GGML_SORT_ORDER_ASC = 0
+    GGML_SORT_ORDER_DESC = 1
+
+
+# enum ggml_sched_priority {
+#     GGML_SCHED_PRIO_LOW = -1,
+#     GGML_SCHED_PRIO_NORMAL,
+#     GGML_SCHED_PRIO_MEDIUM,
+#     GGML_SCHED_PRIO_HIGH,
+#     GGML_SCHED_PRIO_REALTIME
+# };
+class GGMLSchedPriority(enum.IntEnum):
+    GGML_SCHED_PRIO_LOW = -1
+    GGML_SCHED_PRIO_NORMAL = 0
+    GGML_SCHED_PRIO_MEDIUM = 1
+    GGML_SCHED_PRIO_HIGH = 2
+    GGML_SCHED_PRIO_REALTIME = 3
+
+
+# // ====== gguf.h ======
+
+# enum gguf_type {
+#     GGUF_TYPE_UINT8   = 0,
+#     GGUF_TYPE_INT8    = 1,
+#     GGUF_TYPE_UINT16  = 2,
+#     GGUF_TYPE_INT16   = 3,
+#     GGUF_TYPE_UINT32  = 4,
+#     GGUF_TYPE_INT32   = 5,
+#     GGUF_TYPE_FLOAT32 = 6,
+#     GGUF_TYPE_BOOL    = 7,
+#     GGUF_TYPE_STRING  = 8,
+#     GGUF_TYPE_ARRAY   = 9,
+#     GGUF_TYPE_UINT64  = 10,
+#     GGUF_TYPE_INT64   = 11,
+#     GGUF_TYPE_FLOAT64 = 12,
+#     GGUF_TYPE_COUNT,       // marks the end of the enum
+# };
+class GGUFType(enum.IntEnum):
+    GGUF_TYPE_UINT8 = 0
+    GGUF_TYPE_INT8 = 1
+    GGUF_TYPE_UINT16 = 2
+    GGUF_TYPE_INT16 = 3
+    GGUF_TYPE_UINT32 = 4
+    GGUF_TYPE_INT32 = 5
+    GGUF_TYPE_FLOAT32 = 6
+    GGUF_TYPE_BOOL = 7
+    GGUF_TYPE_STRING = 8
+    GGUF_TYPE_ARRAY = 9
+    GGUF_TYPE_UINT64 = 10
+    GGUF_TYPE_INT64 = 11
+    GGUF_TYPE_FLOAT64 = 12
+    GGUF_TYPE_COUNT = 13
 
 
 # // ====== ggml-opt.h ======
@@ -1986,6 +2117,27 @@ def ggml_backend_load_all_from_path(dir_path: ctypes.c_char_p):
 
 # // Meta backend
 # Meta split axis is an enum (C int); the returned string is owned by ggml.
+# enum ggml_backend_meta_split_axis {
+#     GGML_BACKEND_SPLIT_AXIS_0 = 0,
+#     GGML_BACKEND_SPLIT_AXIS_1 = 1,
+#     GGML_BACKEND_SPLIT_AXIS_2 = 2,
+#     GGML_BACKEND_SPLIT_AXIS_3 = 3,
+#     GGML_BACKEND_SPLIT_AXIS_MIRRORED = 10, // all values on all backends
+#     GGML_BACKEND_SPLIT_AXIS_PARTIAL  = 11, // each backend has a partial sum
+#     GGML_BACKEND_SPLIT_AXIS_NONE    = 98,
+#     GGML_BACKEND_SPLIT_AXIS_UNKNOWN = 99,
+# };
+class GGMLBackendMetaSplitAxis(enum.IntEnum):
+    GGML_BACKEND_SPLIT_AXIS_0 = 0
+    GGML_BACKEND_SPLIT_AXIS_1 = 1
+    GGML_BACKEND_SPLIT_AXIS_2 = 2
+    GGML_BACKEND_SPLIT_AXIS_3 = 3
+    GGML_BACKEND_SPLIT_AXIS_MIRRORED = 10
+    GGML_BACKEND_SPLIT_AXIS_PARTIAL = 11
+    GGML_BACKEND_SPLIT_AXIS_NONE = 98
+    GGML_BACKEND_SPLIT_AXIS_UNKNOWN = 99
+
+
 # GGML_API const char * ggml_backend_meta_split_axis_name(enum ggml_backend_meta_split_axis split_axis);
 @ggml_base_function("ggml_backend_meta_split_axis_name", [ctypes.c_int], ctypes.c_char_p)
 def ggml_backend_meta_split_axis_name(split_axis):

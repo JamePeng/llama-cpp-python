@@ -190,6 +190,36 @@ def test_ggml_graph_and_fp8_layout(ggml_context):
     assert ctypes.addressof(sleep.view_src.contents) == ctypes.addressof(tensor.contents)
 
 
+def test_ggml_scaled_matmul_inputs(ggml_context):
+    g = llama_cpp._ggml
+    if not hasattr(g.libggml_base, "ggml_needs_scale"):
+        with pytest.raises(RuntimeError, match="ggml_needs_scale"):
+            g.ggml_needs_scale(g.GGMLType.GGML_TYPE_F32)
+        return
+
+    types = g.GGMLType
+    assert g.ggml_needs_scale(types.GGML_TYPE_F8_E4M3)
+    assert g.ggml_needs_scale(types.GGML_TYPE_NVFP4)
+    assert not g.ggml_needs_scale(types.GGML_TYPE_Q4_0)
+    ctx, new_tensor = ggml_context
+    weights = new_tensor(ctx, types.GGML_TYPE_F8_E4M3, 64, 2, 1, 1)
+    inputs = new_tensor(ctx, types.GGML_TYPE_F32, 64, 1, 1, 1)
+    scale = new_tensor(ctx, types.GGML_TYPE_F32, 2, 1, 1, 1)
+    product = g.ggml_mul_mat_ext(ctx, weights, inputs, scale, None).contents
+    assert product.op == g.GGML_OP.GGML_OP_MUL_MAT
+    assert ctypes.addressof(product.src[2].contents) == ctypes.addressof(scale.contents)
+    assert not product.src[3]
+
+    experts = new_tensor(ctx, types.GGML_TYPE_NVFP4, 64, 2, 3, 1)
+    ids = new_tensor(ctx, types.GGML_TYPE_I32, 2, 1, 1, 1)
+    weight_scales = new_tensor(ctx, types.GGML_TYPE_F32, 2, 3, 1, 1)
+    activation_scales = new_tensor(ctx, types.GGML_TYPE_F32, 3, 1, 1, 1)
+    routed = g.ggml_mul_mat_id_ext(ctx, experts, inputs, ids, weight_scales, activation_scales).contents
+    assert routed.op == g.GGML_OP.GGML_OP_MUL_MAT_ID
+    for src, tensor in zip(routed.src[2:5], (ids, weight_scales, activation_scales)):
+        assert ctypes.addressof(src.contents) == ctypes.addressof(tensor.contents)
+
+
 def test_native_logger_keeps_errors_at_error_verbosity(monkeypatch, capsys):
     from llama_cpp import _logger
 
