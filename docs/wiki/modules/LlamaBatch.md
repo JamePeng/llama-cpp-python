@@ -2,7 +2,7 @@
 title: Llama Batch
 module_name: llama_cpp._internals
 source_file: llama_cpp/_internals.py
-last_updated: 2026-11-13
+last_updated: 2026-11-29
 version_target: "latest"
 ---
 
@@ -109,13 +109,13 @@ add_token_embedding(token, embedding, position, seq_ids=(0,), output=False, *, d
 | `embedding` | Array-like vector or matrix forming one entry's feature payload. |
 | `embeddings` | Matrix `[entries, width]`; each row becomes one entry. |
 | `row` | Nonnegative int32 index in the peer context's latest captured target batch. Refers to borrowed device features, independently of the entry's model position. |
-| `state` / `states` | Separate hidden state: vector or matrix for one entry, or matrix `[entries, state_width]` for bulk insertion. Copied into owned storage; currently accepted by native MTP contexts. |
+| `state` / `states` | Host hidden state, copied into owned storage. Supply a vector or matrix for one entry, or a matrix `[entries, state_width]` for bulk insertion. Supported by MTP, LiliCorr, and Inkling 2 DSpark drafts with an RNN Markov head. |
 | `state_row` / `state_rows` | Nonnegative int32 index / one index per entry in the borrowed NextN device buffer of the context's state source. Separate from input `row`; incompatible with host `state` on the same entry. |
 | `position` / `positions` | Nonnegative int32 model position / one position per entry. Token and paired entries use scalars; embedding-only and device-row entries use four coordinates for M-RoPE/IM-RoPE, otherwise scalars. Bulk coordinates are entry-major: `[entries, 4]`. |
 | `seq_ids` | Nonempty sequence of integer IDs in `[0, context.n_seq_max())`. Multiple IDs share the same input and position; bulk calls apply the same IDs to every entry. |
 | `output` / `outputs` | Boolean flag / one flag per entry. Defaults request no outputs. |
 | `decision_order` / `decision_orders` | A `llama_decision_order` value per entry. Bulk calls take a sequence matching the number of inputs. The default `0` leaves the entry outside the decision head's spans. Supported input types depend on the model's decision head. |
-| `decision_group` / `decision_groups` | Nonnegative int32 group ID per entry for questions packed in one sequence on a context without memory. Group 0 (default) is shared state. Give each question a distinct positive ID so full-attention layers mask the other questions. |
+| `decision_group` / `decision_groups` | Group 0 (default) is shared state. In a context without memory, give each packed question a distinct positive int32 ID so full-attention layers mask the other questions. With native memory, rendering a range containing a nonzero group raises `ValueError`. |
 
 Single-entry methods return an integer logical index. Bulk methods return a tuple
 of logical indices and validate the complete span before appending it.
@@ -132,6 +132,11 @@ separately from input embedding widths. The native context validates the exact
 width and whether states are supported; a rejected state raises `RuntimeError`
 and clears the partial native batch so the logical inputs can be retried.
 Bulk states are copied once and shared by read-only row views.
+
+For MTP, each host state has the model's output embedding width
+(`n_embd_out`). LiliCorr uses its input embedding width (`n_embd_inp`).
+Inkling 2 DSpark uses `n_embd` when its RNN Markov head is enabled
+(`dspark_f_rnn`), with the recurrent features on the anchor entry.
 
 For `add_embd_row()`, `row` selects a device input embedding. A compatible
 context can also take a copied host `state` or a borrowed `state_row` on each
@@ -176,7 +181,10 @@ context.process(batch, process_type, start=0, count=None)
 
 `count=None` selects all remaining entries. There is no automatic splitting;
 llama.cpp performs physical micro-batching within each submitted range using
-`n_ubatch`. Encoder and non-causal embedding inputs can require a complete
+`n_ubatch`. For non-causal decode, the selected range must fit within
+`context.n_ubatch()`. An oversized range raises `ValueError` before inference,
+even if it fits within `n_batch`. Causal decode can span multiple microbatches.
+Encoder and non-causal embedding inputs can require a complete
 sequence in one physical batch, so arbitrary splitting is not valid for every
 model. `decode()` returns `0` on success or `1` when no KV slot is available;
 the caller handles retries. An abort raises `LlamaDecodeAbort`; fatal errors
