@@ -1069,6 +1069,7 @@ class LlamaContext:
         is preserved so the caller can retry without editing native counters.
 
         Raises:
+            ValueError: If a non-causal submission exceeds the physical microbatch size.
             LlamaDecodeAbort: If the native abort callback interrupts decoding.
                 Already processed micro-batches may remain in context memory.
             RuntimeError: If a fatal, non-recoverable error occurs during decoding.
@@ -1080,6 +1081,11 @@ class LlamaContext:
             native = batch.render(self, start=start, count=count)
         elif start != 0 or count is not None:
             raise ValueError("Range submission requires LlamaBatchExt")
+        if not self.get_causal_attn():
+            n_tokens = len(batch.submitted_indices) if extended else batch.batch.n_tokens
+            n_ubatch = self.n_ubatch()
+            if n_tokens > n_ubatch:
+                raise ValueError(f"Non-causal decode requires n_ubatch >= submitted entries ({n_ubatch} < {n_tokens})")
         try:
             if extended:
                 return_code = llama_cpp.llama_process(self.ctx, llama_cpp.llama_process_type.LLAMA_PROCESS_TYPE_DECODE, native)
@@ -2134,6 +2140,8 @@ class LlamaBatchExt:
         if count > self._capacity:
             raise ValueError("Batch range exceeds context.n_batch(); submit a smaller range")
         entries = self._entries[start:start + count]
+        if any(e.decision_group for e in entries) and self._context.get_memory():
+            raise ValueError("Nonzero decision_group requires a context without memory")
         device_rows = sum(e.embd_row is not None for e in entries)
         if device_rows and device_rows != count:
             raise ValueError("Device rows cannot mix with token or embedding entries")

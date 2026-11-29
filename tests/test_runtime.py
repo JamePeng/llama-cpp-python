@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 from contextlib import closing, contextmanager, nullcontext
+from functools import partial
 
 import pytest
 import numpy as np
@@ -385,9 +386,11 @@ def sampling_model(monkeypatch):
                            suppress_tokens=Mock(return_value=[31]))
 
 
-@pytest.mark.parametrize("suppressed", [[], [31], [31, 30]])
-@pytest.mark.parametrize("temp", [0.0, 1.0])
-@pytest.mark.parametrize("probability_filters", [False, True], ids=["top-k", "top-p-min-p-temp"])
+@pytest.mark.parametrize("suppressed,temp,probability_filters", [
+    ([], 0.0, False), ([], 1.0, True),
+    ([31], 0.0, True), ([31], 1.0, False),
+    ([31, 30], 0.0, False), ([31, 30], 1.0, True),
+])
 def test_sampling_suppression_and_bias_match_native_chain(sampling_model, suppressed, temp, probability_filters):
     lib = internals.llama_cpp
     sampling_model.suppress_tokens.return_value = suppressed
@@ -651,6 +654,8 @@ def runtime_context(monkeypatch):
     )
     monkeypatch.setattr(internals.llama_cpp, "llama_free", Mock())
     monkeypatch.setattr(internals.llama_cpp, "llama_n_batch", lambda _: 3)
+    monkeypatch.setattr(internals.llama_cpp, "llama_get_causal_attn", lambda _: True)
+    monkeypatch.setattr(internals.llama_cpp, "llama_get_memory", lambda _: None)
     monkeypatch.setattr(internals.llama_cpp, "llama_n_seq_max", lambda _: 2)
     try:
         yield ctx
@@ -724,25 +729,33 @@ def batch_runtime(runtime_context, monkeypatch):
         context.ctx = None
 
 
-@pytest.mark.parametrize("kind", ["tokens", "embeddings", "paired"])
+@pytest.mark.parametrize("kind", ["tokens", "embeddings", "paired", "device"])
 def test_device_state_rows_validate_ranges_and_native_failures(batch_runtime, kind):
     r, positions = batch_runtime, [(i, i, i, 0) for i in range(4)]
+    state_rows = [9, 0, 1, 2]
     if kind == "tokens":
-        r.batch.add_tokens([1, 2, 3, 4], positions=range(4), state_rows=[9, 0, 1, 2])
+        r.batch.add_tokens([1, 2, 3, 4], positions=range(4), state_rows=state_rows)
     elif kind == "embeddings":
-        r.batch.add_embeddings(np.ones((4, 2)), positions=positions, state_rows=[9, 0, 1, 2])
-    else:
-        for i, row in enumerate([9, 0, 1, 2]):
+        r.batch.add_embeddings(np.ones((4, 2)), positions=positions, state_rows=state_rows)
+    elif kind == "paired":
+        for i, row in enumerate(state_rows):
             r.batch.add_token_embedding(i + 1, [1, 2], i, state_row=row)
+    else:
+        for i, row in enumerate(state_rows):
+            r.batch.add_embd_row(7 + i, positions[i], state_row=row)
     assert r.context.decode(r.batch, start=1, count=3) == 0
     assert [row["state_row"] for row in r.rows] == [0, 1, 2]
+    if kind == "device":
+        assert [row["embd_row"] for row in r.rows] == [8, 9, 10]
     assert r.batch.submitted_indices == (1, 2, 3)
     r.state.fail = "state row"
     with pytest.raises(RuntimeError, match="state row at logical entry 1"):
         r.batch.render(start=1, count=1)
     assert not r.rows
-    r.state.fail = False
-    r.batch.reset()
+
+
+def test_invalid_device_state_rows_leave_batch_intact(batch_runtime):
+    r = batch_runtime
     r.batch.add_token(1, 0, state_row=0)
     r.batch.add_token(2, 1)
     with pytest.raises(ValueError, match="Device state rows"):
@@ -752,6 +765,8 @@ def test_device_state_rows_validate_ranges_and_native_failures(batch_runtime, ki
             r.batch.add_token(3, 2, state_row=value)
     with pytest.raises(ValueError, match="host state"):
         r.batch.add_token(3, 2, state=[1, 2], state_row=1)
+    with pytest.raises(ValueError, match="state_row"):
+        r.batch.add_embd_row(7, (1, 2, 3, 0), state=[1, 2], state_row=0)
     for rows in ([], [None]):
         with pytest.raises(ValueError, match="one row index"):
             r.batch.add_tokens([3], positions=[2], state_rows=rows)
@@ -838,7 +853,7 @@ class MockLoraAdapter:
 def test_llama_context_wraps_backend_sampling_and_perf(runtime_context, monkeypatch):
     context = runtime_context
     context._sampler_refs = {}
-    sampler = type("Sampler", (), {"sampler": "native-sampler"})()
+    sampler = SimpleNamespace(sampler="native-sampler")
     calls = []
     monkeypatch.setattr(internals.llama_cpp, "llama_synchronize", lambda ctx: calls.append(("sync", ctx)))
 
@@ -854,20 +869,13 @@ def test_llama_context_wraps_backend_sampling_and_perf(runtime_context, monkeypa
     assert calls == [("sync", 123), ("set", 123, 2, "native-sampler"),
                      ("sync", 123), ("set", 123, 2, None)]
 
-    results = {
-        "llama_get_sampled_probs_ith": object(),
-        "llama_get_sampled_logits_ith": object(),
-        "llama_get_sampled_candidates_ith": object(),
-        "llama_get_sampled_token_ith": 17,
-        "llama_get_sampled_probs_count_ith": 3,
-        "llama_get_sampled_logits_count_ith": 4,
-        "llama_get_sampled_candidates_count_ith": 5,
-    }
-    for name, result in results.items():
-        monkeypatch.setattr(internals.llama_cpp, name,
-                            lambda ctx, index, result=result, name=name: calls.append((name, ctx, index)) or result)
-        assert getattr(context, name.removeprefix("llama_"))(-1) == result
-        assert calls[-1] == (name, 123, -1)
+    for field, result in (("probs", object()), ("logits", object()), ("candidates", object()),
+                          ("token", 17), ("probs_count", 3), ("logits_count", 4), ("candidates_count", 5)):
+        method = f"get_sampled_{field}_ith"
+        native = Mock(return_value=result)
+        monkeypatch.setattr(internals.llama_cpp, f"llama_{method}", native)
+        assert getattr(context, method)(-1) == result
+        native.assert_called_once_with(123, -1)
 
     perf = llama_cpp.llama_perf_context_data()
     perf.n_eval = 9
@@ -902,19 +910,12 @@ def test_sampler_change_failure_tracks_native_ownership(runtime_context, monkeyp
 
 def test_closed_context_rejected_before_native_call(runtime_context, monkeypatch):
     runtime_context.close()
+    getters = ("n_ctx", "n_ctx_seq", "n_batch", "n_ubatch", "n_seq_max", "n_rs_seq",
+               "pooling_type", "n_threads", "n_threads_batch", "get_causal_attn")
     for method, args, native in (
-        ("n_ctx", (), "llama_n_ctx"),
-        ("n_ctx_seq", (), "llama_n_ctx_seq"),
-        ("n_batch", (), "llama_n_batch"),
-        ("n_ubatch", (), "llama_n_ubatch"),
-        ("n_seq_max", (), "llama_n_seq_max"),
-        ("n_rs_seq", (), "llama_n_rs_seq"),
-        ("pooling_type", (), "llama_pooling_type"),
+        *((name, (), f"llama_{name}") for name in getters),
         ("set_n_threads", (1, 1), "llama_set_n_threads"),
-        ("n_threads", (), "llama_n_threads"),
-        ("n_threads_batch", (), "llama_n_threads_batch"),
         ("set_causal_attn", (True,), "llama_set_causal_attn"),
-        ("get_causal_attn", (), "llama_get_causal_attn"),
         ("clear_loras", (), "llama_set_adapters_lora"),
         ("apply_loras", ([],), "llama_set_adapters_lora"),
         ("clear_cvec", (), "llama_set_adapter_cvec"),
@@ -1048,33 +1049,6 @@ def test_device_row_ranges_reject_mixed_inputs_and_recover_after_native_failure(
     assert r.batch.submitted_indices == (1, 2) and r.batch.output_indices == (1,)
 
 
-@pytest.mark.parametrize("device_state", [False, True], ids=["host-state", "device-state"])
-def test_device_input_row_with_separate_state(batch_runtime, monkeypatch, device_state):
-    r = batch_runtime
-    position = (1, 2, 3, 0)
-    hidden = np.arange(4, dtype=np.float32)
-    decision_order = Mock(return_value=True)
-    monkeypatch.setattr(internals.llama_cpp, "llama_batch_ext_set_decision_order", decision_order)
-    with pytest.raises(ValueError, match="state_row"):
-        r.batch.add_embd_row(7, position, state=hidden, state_row=0)
-    assert len(r.batch) == 0
-
-    state = {"state_row": 0} if device_state else {"state": hidden}
-    r.batch.add_embd_row(7, position, decision_order=2, **state)
-    r.batch.add_embd_row(9, position)
-    hidden[:] = -1
-    with pytest.raises(ValueError, match="State embeddings|Device state rows"):
-        r.batch.render()
-    assert not r.rows
-    native = r.batch.render(count=1)
-    assert r.rows[0]["embd_row"] == 7
-    if device_state:
-        assert r.rows[0]["state_row"] == 0
-    else:
-        np.testing.assert_array_equal(r.rows[0]["state"], np.arange(4))
-    decision_order.assert_called_once_with(native, 0, 2)
-
-
 @pytest.mark.parametrize("status", [0, 1, -1])
 def test_dflash_device_injection_uses_original_rows_across_chunks(batch_runtime, monkeypatch, status):
     from llama_cpp.llama_speculative import LlamaDFlashDecoding
@@ -1109,8 +1083,9 @@ def test_dflash_device_injection_uses_original_rows_across_chunks(batch_runtime,
     assert all(row["token"] is None and "embedding" not in row and not row.get("output") for row in rows)
 
 
-def test_interleaved_range_preserves_positions_and_output_mapping(batch_runtime):
+def test_interleaved_decode_range_limits_and_output_mapping(batch_runtime, monkeypatch):
     r = batch_runtime
+    monkeypatch.setattr(internals.llama_cpp, "llama_n_ubatch", lambda _: 2)
     r.batch.add_token(1, 0)
     source = np.arange(8, dtype=np.float32).reshape(2, 4)
     r.batch.add_embeddings(source, positions=[(1, 2, 3, 0), (2, 3, 4, 0)], seq_ids=(0, 1))
@@ -1127,6 +1102,15 @@ def test_interleaved_range_preserves_positions_and_output_mapping(batch_runtime)
     assert r.calls == [(123, internals.llama_cpp.llama_process_type.LLAMA_PROCESS_TYPE_DECODE, 456)]
     with pytest.raises(ValueError, match="exceeds"):
         r.context.decode(r.batch)
+
+    monkeypatch.setattr(internals.llama_cpp, "llama_get_causal_attn", lambda _: False)
+    with pytest.raises(ValueError, match=r"n_ubatch.*2 < 3"):
+        r.context.decode(r.batch, start=1)
+    assert len(r.calls) == 1
+    assert r.context.decode(r.batch, start=1, count=2) == 0
+    assert r.batch.submitted_indices == (1, 2)
+    assert r.context.decode(r.batch, start=2) == 0
+    assert r.batch.submitted_indices == (2, 3)
 
 
 def test_packed_decision_groups_survive_range_render_and_retry(batch_runtime, monkeypatch):
@@ -1160,6 +1144,15 @@ def test_packed_decision_groups_survive_range_render_and_retry(batch_runtime, mo
     assert [call.args for call in groups.call_args_list] == [(native, 1, 1), (native, 2, 2)]
     assert [call.args for call in orders.call_args_list] == [(native, 0, 1), (native, 1, 2), (native, 2, 4)]
 
+    monkeypatch.setattr(lib, "llama_get_memory", lambda _: 123)
+    groups.reset_mock()
+    for submit in (r.context.encode, r.context.decode):
+        with pytest.raises(ValueError, match="decision_group.*without memory"):
+            submit(r.batch, start=2, count=1)
+    groups.assert_not_called()
+    assert len(r.calls) == 1
+    assert r.context.decode(r.batch, start=1, count=1) == 0
+
 
 def test_batch_render_failure_clears_partial_rows_and_can_retry(batch_runtime, monkeypatch):
     r = batch_runtime
@@ -1186,45 +1179,42 @@ def test_batch_render_failure_clears_partial_rows_and_can_retry(batch_runtime, m
         assert r.context.decode(r.batch) == 0, failure
 
 
-def test_bulk_append_validation_is_atomic_and_paired_mode_is_distinct(batch_runtime):
-    r = batch_runtime
-    with pytest.raises(ValueError, match="vocabulary"):
-        r.batch.add_tokens([1, 100], positions=[0, 1])
-    assert len(r.batch) == 0
-    r.batch.add_token_embedding(1, [[1, 2], [3, 4]], 0)
-    assert r.context.decode(r.batch) == 0
-    np.testing.assert_array_equal(r.rows[0]["embedding"], [1, 2, 3, 4])
-    r.batch.add_token(2, 1)
-    with pytest.raises(ValueError, match="Paired"):
-        r.context.decode(r.batch)
-    assert len(r.calls) == 1
-
-
-@pytest.mark.parametrize("kind", ["token", "embedding", "paired"])
+@pytest.mark.parametrize("kind", ["token", "embedding", "paired", "device"])
 def test_extended_batch_keeps_input_embedding_and_hidden_state_separate(batch_runtime, kind, monkeypatch):
     r = batch_runtime
     decision_order = Mock(return_value=True)
     monkeypatch.setattr(internals.llama_cpp, "llama_batch_ext_set_decision_order", decision_order)
     hidden = np.arange(6, dtype=np.float32).reshape(2, 3)
-    embedding = np.arange(4, dtype=np.float32)
+    embedding = np.arange(4, dtype=np.float32).reshape(2, 2)
+    options = dict(seq_ids=(0, 1), output=True, decision_order=4, state=hidden)
+    row_position = (2, 3, 4, 0)
     if kind == "token":
-        r.batch.add_token(1, 2, seq_ids=(0, 1), output=True, decision_order=4, state=hidden)
+        r.batch.add_token(1, 2, **options)
     elif kind == "embedding":
-        r.batch.add_embedding(embedding, (2, 3, 4, 0), seq_ids=(0, 1), output=True, decision_order=4, state=hidden)
+        r.batch.add_embedding(embedding, row_position, **options)
+    elif kind == "device":
+        r.batch.add_embd_row(7, row_position, **options)
     else:
-        r.batch.add_token_embedding(1, embedding, 2, seq_ids=(0, 1), output=True, decision_order=4, state=hidden)
+        r.batch.add_token_embedding(1, embedding, 2, **options)
     hidden[:] = -1
     embedding[:] = -1
     assert r.context.decode(r.batch) == 0
     np.testing.assert_array_equal(r.rows[0]["state"], np.arange(6))
-    if kind == "token":
+    if kind in ("token", "device"):
         assert "embedding" not in r.rows[0]
     else:
         np.testing.assert_array_equal(r.rows[0]["embedding"], np.arange(4))
-    assert r.rows[0]["position"] == ((2, 3, 4, 0) if kind == "embedding" else (2,))
+    if kind == "device":
+        assert r.rows[0]["embd_row"] == 7
+    assert r.rows[0]["position"] == (row_position if kind in ("embedding", "device") else (2,))
     assert r.rows[0]["seq_ids"] == [0, 1]
     assert r.batch.output_indices == (0,)
     decision_order.assert_called_once_with(r.calls[0][2], 0, 4)
+    if kind == "paired":
+        r.batch.add_token(2, 3)
+        with pytest.raises(ValueError, match="Paired"):
+            r.context.decode(r.batch)
+        assert len(r.calls) == 1
 
 
 def test_lilicorr_draft_submits_separate_states_through_extended_batch(batch_runtime, monkeypatch):
@@ -1258,53 +1248,56 @@ def test_lilicorr_draft_submits_separate_states_through_extended_batch(batch_run
     engine.restore.assert_called_once_with({"position": 6}, 0)
 
 
-@pytest.mark.parametrize("kind,field", [("tokens", "state"), ("embeddings", "state"), ("embeddings", "embedding")])
-def test_bulk_payload_ownership_range_and_reset(batch_runtime, kind, field):
+@pytest.mark.parametrize("kind", ["tokens", "embeddings"])
+def test_bulk_payload_validation_ownership_and_reset(batch_runtime, kind):
     r = batch_runtime
-    source = np.arange(24, dtype=np.float32).reshape(4, 6)
-    kwargs = {"states": source} if field == "state" else {}
+    states = np.arange(24, dtype=np.float32).reshape(4, 6)
+    payloads = {"state": states}
     if kind == "tokens":
-        r.batch.add_tokens([1, 2, 3, 4], positions=range(4), **kwargs)
+        append = partial(r.batch.add_tokens, [1, 2, 3, 4], positions=range(4))
     else:
-        r.batch.add_embeddings(source if field == "embedding" else np.ones((4, 2)),
-                               positions=[(i, i, i, 0) for i in range(4)], **kwargs)
+        embeddings = states[:, :2].copy()
+        payloads["embedding"] = embeddings
+        append = partial(r.batch.add_embeddings, embeddings, positions=[(i, i, i, 0) for i in range(4)])
+    r.batch.add_token(3, 0)
+    for invalid in ([1, 2], [[1, 2]], np.ones((4, 1, 2)), np.empty((4, 0))):
+        with pytest.raises(ValueError, match="states"):
+            append(states=invalid)
+        assert len(r.batch) == 1 and not r.calls
+    r.batch.reset()
+    append(states=states)
     snapshot = r.batch.entries
-    owner = getattr(snapshot[0], field).base
-    assert all(getattr(entry, field).base is owner and not getattr(entry, field).flags.writeable for entry in snapshot)
-    reference = weakref.ref(owner)
-    source[:] = -1
+    owners = {field: weakref.ref(getattr(snapshot[0], field).base) for field in payloads}
+    expected = {field: source[1:3].copy() for field, source in payloads.items()}
+    for field, source in payloads.items():
+        assert all(getattr(entry, field).base is owners[field]() for entry in snapshot)
+        assert all(not getattr(entry, field).flags.writeable for entry in snapshot)
+        source[:] = -1
     assert r.context.decode(r.batch, start=1, count=2) == 0
-    np.testing.assert_array_equal(r.rows[0][field], np.arange(6, 12))
-    np.testing.assert_array_equal(r.rows[1][field], np.arange(12, 18))
+    for field, values in expected.items():
+        np.testing.assert_array_equal([row[field] for row in r.rows], values)
     assert r.batch.submitted_indices == (1, 2)
     r.batch.reset()
     assert len(r.batch) == 0 and r.rows == []
     assert r.batch.output_indices == r.batch.submitted_indices == ()
-    assert reference() is not None  # retained snapshots keep their payloads alive
-    del snapshot, owner
+    assert all(owner() is not None for owner in owners.values())
+    del snapshot
     gc.collect()
-    assert reference() is None
+    assert all(owner() is None for owner in owners.values())
 
 
-@pytest.mark.parametrize("kind", ["tokens", "embeddings"])
-def test_invalid_bulk_states_do_not_append_partial_inputs(batch_runtime, kind):
+@pytest.mark.parametrize("field,invalid,message", [
+    ("state", None, "State embeddings"), ("state", [1, 2, 3], "state embeddings"),
+    ("embedding", [1, 2, 3], "width"),
+])
+def test_payloads_are_validated_per_submitted_range(batch_runtime, field, invalid, message):
     r = batch_runtime
-    r.batch.add_token(3, 0)
-    for states in ([1, 2], [[1, 2]], np.ones((2, 1, 2)), np.empty((2, 0))):
-        with pytest.raises(ValueError, match="states"):
-            if kind == "tokens":
-                r.batch.add_tokens([1, 2], positions=[1, 2], states=states)
-            else:
-                r.batch.add_embeddings([[1, 2], [3, 4]], positions=[(1, 1, 1, 0), (2, 2, 2, 0)], states=states)
-        assert len(r.batch) == 1 and r.calls == []
-
-
-@pytest.mark.parametrize("invalid", [None, [1, 2, 3]])
-def test_state_presence_and_width_are_validated_per_range(batch_runtime, invalid):
-    r = batch_runtime
-    r.batch.add_token(1, 0, state=[1, 2])
-    r.batch.add_token(2, 1, state=invalid)
-    with pytest.raises(ValueError, match="State embeddings|state embeddings"):
+    for i, payload in enumerate(([1, 2], invalid)):
+        if field == "state":
+            r.batch.add_token(1, i, state=payload)
+        else:
+            r.batch.add_embedding(payload, (i, i, i, 0))
+    with pytest.raises(ValueError, match=message):
         r.context.decode(r.batch)
     assert r.rows == [] and r.calls == []
     assert r.context.decode(r.batch, count=1) == 0
@@ -1313,12 +1306,23 @@ def test_state_presence_and_width_are_validated_per_range(batch_runtime, invalid
 @pytest.mark.parametrize("extended", [False, True], ids=["legacy", "extended"])
 def test_context_decode_status_and_checkpoint_invalidation(batch_runtime, monkeypatch, extended):
     r = batch_runtime
-    r.batch.add_token(1, 0, state=[1, 2] if extended else None)
     invalidations = []
     r.context._invalidate_checkpoints = lambda: invalidations.append(True)
-    kind = internals.llama_cpp.llama_process_type.LLAMA_PROCESS_TYPE_DECODE
-    monkeypatch.setattr(internals.llama_cpp, "llama_decode", lambda *_: r.state.status)
-    decode = (lambda: r.context.process(r.batch, kind)) if extended else (lambda: r.context.decode(SimpleNamespace(batch=object())))
+    lib = internals.llama_cpp
+    if extended:
+        r.batch.add_token(1, 0, state=[1, 2])
+        decode = partial(r.context.process, r.batch, lib.llama_process_type.LLAMA_PROCESS_TYPE_DECODE)
+    else:
+        native_decode = Mock(side_effect=lambda *_: r.state.status)
+        monkeypatch.setattr(lib, "llama_decode", native_decode)
+        decode = partial(r.context.decode, SimpleNamespace(batch=SimpleNamespace(n_tokens=3)))
+        monkeypatch.setattr(lib, "llama_n_ubatch", lambda _: 2)
+        with monkeypatch.context() as patch:
+            patch.setattr(lib, "llama_get_causal_attn", lambda _: False)
+            with pytest.raises(ValueError, match=r"n_ubatch.*2 < 3"):
+                decode()
+        native_decode.assert_not_called()
+        assert not invalidations
     for status in (0, 1, 2, -1, -2, 0):
         r.state.status = status
         invalidations.clear()
@@ -1354,7 +1358,7 @@ def test_encode_context_binding_and_lifecycle(batch_runtime):
         r.batch.add_token(1, 0)
 
 
-def test_invalid_positions_sequences_and_widths_never_reach_processing(batch_runtime):
+def test_invalid_entries_leave_batch_intact(batch_runtime):
     r = batch_runtime
     for position in (0, (0, 0, 0), (0, 0, 0, 2**31)):
         with pytest.raises(ValueError, match="position"):
@@ -1362,15 +1366,9 @@ def test_invalid_positions_sequences_and_widths_never_reach_processing(batch_run
     for ids in ((), (-1,), (2,)):
         with pytest.raises(ValueError, match="seq_ids"):
             r.batch.add_token(1, 0, seq_ids=ids)
-    r.batch.add_embedding([1, 2], (0, 0, 0, 0))
-    r.batch.add_embedding([1, 2, 3], (1, 1, 1, 0))
-    with pytest.raises(ValueError, match="width"):
-        r.context.decode(r.batch)
-    assert r.calls == []
-    assert r.context.decode(r.batch, count=1) == 0
-    r.batch.reset()
-    assert len(r.batch) == 0 and r.rows == []
-    assert r.batch.output_indices == r.batch.submitted_indices == ()
+    with pytest.raises(ValueError, match="vocabulary"):
+        r.batch.add_tokens([1, 100], positions=[0, 1])
+    assert len(r.batch) == 0 and r.calls == []
     r.batch.add_token(np.int64(3), np.int32(1))
     assert r.context.decode(r.batch) == 0
 

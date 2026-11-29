@@ -753,6 +753,7 @@ def test_owned_logits_bypass_backend_sampled_token_and_pointer():
 
 @pytest.fixture
 def tracked_cache(monkeypatch):
+    monkeypatch.setattr(lib, "llama_get_causal_attn", lambda _: True)
     native = {}
     for name in (
         "get_memory", "memory_clear", "memory_seq_rm", "memory_seq_cp",
