@@ -2,7 +2,7 @@
 title: Llama Multimodal
 module_name: llama_cpp.llama_multimodal
 source_file: llama_cpp/llama_multimodal.py
-last_updated: 2026-11-21
+last_updated: 2026-11-30
 version_target: "latest"
 ---
 
@@ -139,6 +139,12 @@ See [Qwen image chat](../examples/vision/vision-qwen.md) for a dedicated example
 Use this handler when the model's Jinja template describes its chat/media
 format. The backbone and projector must already be supported by native MTMD;
 recognizing a placeholder does not add a new model architecture.
+
+- For MiniCPM-OCR 1.0, use the matching projector and leave `chat_format=None`
+  to select the embedded template. Send an `image_url` content part followed
+  by a text part containing the literal prompt `Text Recognition:`.
+- For Inkling 2 Mini, the same handler works with ordinary decoding and with
+  a matching DFlash2 or DSpark draft. See the [image-chat example](../examples/vision/vision-inkling2.md).
 
 ### Image chat
 

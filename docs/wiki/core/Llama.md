@@ -3,7 +3,7 @@ title: Llama Class
 module_name: llama_cpp.llama
 source_file: llama_cpp/llama.py
 class_name: Llama
-last_updated: 2026-11-15
+last_updated: 2026-11-30
 version_target: "latest"
 ---
 
@@ -645,8 +645,9 @@ The `Llama` class allows you to load multiple LoRAs into VRAM and apply them dyn
     `NGRAM_MAP_K4V` can consume a completed MTMD prompt handoff; negative media
     IDs remain in history, but proposals stop before the first negative ID.
     DFlash-family engines receive target-layer captures after each MTMD decode.
-    Inkling 2 Mini image chat works with its matching projector and DSpark
-    sidecar. See the [support boundaries](../modules/LlamaSpeculative.md#native-draft-positions-and-image-batches).
+    Inkling 2 Mini image chat supports both DFlash2 and DSpark with the matching
+    projector. See the [configuration and benchmarks](../examples/vision/vision-inkling2.md)
+    and [media support boundaries](../modules/LlamaSpeculative.md#native-draft-positions-and-image-batches).
 
     **Built-in MTP heads**
 

@@ -3,6 +3,7 @@
 Place the target model and vision projector in `Inkling-2-Mini/` and provide a
 local `picture.png`. For speculative decoding, add the draft GGUF for your chosen
 mode and use a native build that supports that Inkling 2 draft model.
+See the [Inkling 2 Mini GGUF model repository](https://huggingface.co/JamePeng2023/Inkling-2-Mini-GGUF).
 
 | File | Role |
 |---|---|

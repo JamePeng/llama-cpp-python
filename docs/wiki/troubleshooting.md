@@ -65,9 +65,10 @@ removal or accept an out-of-range helper position. A partial prefill failure
 clears uncertain state, so retry with the full messages. Qwen3.5 image chat supports
 MTP with compatible MTP heads and a matching projector, as well as `NGRAM_MAP_K`
 and `NGRAM_MAP_K4V`. Inkling 2 Mini supports image chat with its matching
-projector and DSpark sidecar. With MTP or a DFlash-family engine, the complete
-media prompt must fit without context shifting. See
-[MTP image chat](examples/vision/vision-qwen.md#mtp-image-chat).
+projector and either a DFlash2 or DSpark draft. With MTP or a DFlash-family
+engine, the complete media prompt must fit without context shifting. See
+[Qwen MTP image chat](examples/vision/vision-qwen.md#mtp-image-chat) or
+[how to verify Inkling 2 draft activity](examples/vision/vision-inkling2.md#verify-draft-activity).
 
 ## Embedding changed the generation context
 

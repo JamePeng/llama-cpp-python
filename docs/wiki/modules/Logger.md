@@ -3,7 +3,7 @@ title: Logger
 class_name: Logger (module)
 module_name: llama_cpp._logger
 source_file: llama_cpp/_logger.py
-last_updated: 2026-10-13
+last_updated: 2026-11-30
 version_target: latest
 ---
 
@@ -75,7 +75,7 @@ Appends filters to the current list.
 
 ### `clear_log_filters()`
 
-Removes all user-defined filters.
+Clears all substring filters, including the defaults.
 
 ### `reset_log_filters()`
 
@@ -99,7 +99,7 @@ Use `reset_logging()` to start with `INFO` verbosity, which shows warnings and e
 
 ```python
 from llama_cpp import Llama
-from llama_cpp import reset_logging
+from llama_cpp._logger import reset_logging
 
 reset_logging()  # Default verbosity=3 (INFO), show warnings and errors
 llm = Llama(model_path="models/qwen3.gguf", verbosity=3)

@@ -2,7 +2,7 @@
 title: Llama Speculative Decoding
 module_name: llama_cpp.llama_speculative
 source_file: llama_cpp/llama_speculative.py
-last_updated: 2026-11-15
+last_updated: 2026-11-30
 version_target: "latest"
 ---
 
@@ -24,8 +24,9 @@ Qwen3.5 MTMD image chat; its lower-level `process()` also accepts embedding batc
 N-gram engines can use an MTMD-prefilled prompt. Their history retains media IDs,
 but proposed continuations stop before the first negative media ID.
 The MTMD chat handler can also forward image batches to DFlash-family engines.
-Inkling 2 Mini image chat is covered with its matching DSpark sidecar and
-projector. See the [MTMD boundaries](#native-draft-positions-and-image-batches).
+Inkling 2 Mini uses its vision projector in all modes. The
+[image-chat example](../examples/vision/vision-inkling2.md) compares DFlash2
+and DSpark against ordinary decoding. See the [MTMD boundaries](#native-draft-positions-and-image-batches).
 
 ## Implementation Status
 
@@ -503,7 +504,7 @@ The resolved variant controls the draft output path:
 | DSpark | Masked rows | Markov/confidence output | Supported where applicable |
 | Inkling 2 DSpark | Unmasked rows | Context-conditioned Markov/confidence output | Supported where applicable |
 
-An Inkling 2 sidecar declares `dflash.has_markov_context`. After each injection,
+The Inkling 2 DSpark sidecar declares `dflash.has_markov_context`. After each injection,
 the engine retains the projected NextN rows near the current position. The
 noise batch carries the previous position's row as its anchor state and zero
 state on the remaining rows. Drafting resumes once the anchor state is available.

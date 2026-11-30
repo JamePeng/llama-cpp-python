@@ -2,7 +2,7 @@
 title: MTMD ctypes Bindings
 module_name: llama_cpp.mtmd_cpp
 source_file: llama_cpp/mtmd_cpp.py
-last_updated: 2026-11-22
+last_updated: 2026-11-30
 version_target: "latest"
 ---
 
@@ -53,6 +53,11 @@ Check return codes and release partially created resources on failure. Copy
 borrowed embedding/output buffers before the owning context is reused or freed.
 `mtmd_helper_get_n_tokens` counts input rows; `mtmd_helper_get_n_pos` counts decoder
 positions. These counts can differ for M-RoPE models.
+
+For Qwen3-Omni projectors with deepstack vision, the native encoder pads each
+audio embedding row to the wider vision row width. After `mtmd_encode_chunk`
+succeeds, pass `mtmd_get_output_embd(ctx)` directly to the decode helper.
+The returned buffer already includes the padding.
 
 Video options accept a `mtmd_helper_video_decoder` callback table. See the
 [custom decoder contract and runnable example](LlamaMultimodal.md#custom-video-decoders).

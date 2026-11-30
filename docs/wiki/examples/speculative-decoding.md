@@ -10,8 +10,8 @@ Choose a source compatible with the target:
 |---|---|---|
 | Built-in MTP | `DRAFT_MTP`, without `draft_model_path` | Target GGUF with supported NextN/MTP heads. |
 | External MTP | `DRAFT_MTP`, with `draft_model_path` | Compatible MTP sidecar and target. |
-| DFlash / DFlash2 / LiliCorr | `DRAFT_DFLASH` | Compatible external GGUF; metadata selects the variant. |
-| DSpark | `DRAFT_DSPARK` | Compatible external GGUF with Markov/confidence heads. |
+| DFlash family, automatic selection | `DRAFT_DFLASH` | The native loader selects DFlash, DFlash2, DSpark, or LiliCorr from the external draft GGUF. |
+| DFlash2 / DSpark / LiliCorr, explicit selection | `DRAFT_DFLASH2`, `DRAFT_DSPARK`, or `DRAFT_LILICORR` | The GGUF must match the requested head. |
 | N-gram | `NGRAM_MAP_K` or `NGRAM_MAP_K4V` | Repeated continuations in verified history; no draft model. |
 
 Current engines support one sequence, `seq_id=0`. Keep
@@ -130,8 +130,8 @@ the full text prompt; `reset=False` is rejected for that restored state.
 Transient checkpoints used within generation are separate from public snapshots
 and cross-request prompt caching.
 
-For an Inkling 2 Mini model with a matching projector and DSpark sidecar, use
-the [Inkling 2 Mini image-chat example](vision/vision-inkling2.md).
+For Inkling 2 Mini, the [image-chat example](vision/vision-inkling2.md) runs
+the same request with speculation off or with a matching DFlash2 or DSpark draft.
 For compatible MTP image requests, use the
 [Qwen image-chat workflow](vision/vision-qwen.md#mtp-image-chat).
 For selector-specific setup, see [DFlash2 speculative decoding](dflash2-speculative-decoding.md).

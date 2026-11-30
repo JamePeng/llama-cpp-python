@@ -2,7 +2,7 @@
 title: llama.cpp ctypes Bindings
 module_name: llama_cpp.llama_cpp
 source_file: llama_cpp/llama_cpp.py
-last_updated: 2026-11-15
+last_updated: 2026-11-30
 version_target: "latest"
 ---
 
@@ -46,21 +46,38 @@ names. Existing low-level callers should migrate as follows:
 | `llama_load_model_from_file`, `llama_free_model`, `llama_new_context_with_model` | `llama_model_load_from_file`, `llama_model_free`, `llama_init_from_model` |
 | `llama_n_ctx_train`, `llama_n_embd`, `llama_n_layer`, `llama_n_head`, `llama_n_vocab` | Corresponding `llama_model_n_*` queries; use `llama_vocab_n_tokens` for vocabulary size. |
 | `llama_token_get_*`, `llama_token_is_*` | Corresponding `llama_vocab_get_*` and `llama_vocab_is_*` queries. |
-| `llama_token_bos/eos/eot/sep/nl/pad` and `llama_token_fim_*` | Corresponding `llama_vocab_*` accessors. Use `llama_vocab_bos` for the removed CLS accessors. |
+| `llama_token_bos/eos/eot/sep/nl/pad` and `llama_token_fim_*` | Corresponding `llama_vocab_*` accessors. |
 | `llama_add_bos_token`, `llama_add_eos_token` | `llama_vocab_get_add_bos`, `llama_vocab_get_add_eos` |
 | `llama_get_state_size`, `llama_copy_state_data`, `llama_set_state_data` | `llama_state_get_size`, `llama_state_get_data`, `llama_state_set_data`; copy/set calls require an explicit buffer size. |
 | `llama_load_session_file`, `llama_save_session_file` | `llama_state_load_file`, `llama_state_save_file` |
 | `llama_set_warmup` | Perform warmup evaluations explicitly. There is no replacement toggle. |
 | `llama_sampler_init_grammar_lazy` | `llama_sampler_init_grammar_lazy_patterns`; triggers are regex patterns rather than literal trigger words. |
 
-The managed `LlamaModel.token_cls()` accessor is also removed. Call
-`token_bos()` explicitly when the model uses BOS for its classification token.
+The native CLS accessor and the managed `LlamaModel.token_cls()` were removed.
+Use `token_bos()` only if the model defines BOS as its classification token.
 
 `llama_context_params` no longer contains `defrag_thold`. GGML removes
 `GGML_OP_ADD1`, `GGML_OP_DIAG_MASK_INF`, and `GGML_OP_DIAG_MASK_ZERO`; subsequent
-operation IDs change and `GGML_OP_COUNT` becomes 99. Use the current `GGML_OP`
-members when inspecting native tensors instead of retaining old numeric IDs.
+operation IDs have changed across vendor revisions. Read `GGML_OP.GGML_OP_COUNT`
+from the bindings that match your native build and use named members when
+inspecting tensor operations.
 The removed `GGML_PREC_DEFAULT` alias is replaced by `GGML_PREC_UNDEFINED`.
+
+## GGML graph operations
+
+These optional functions in `llama_cpp._ggml` operate on native graphs.
+Calling one on a build that lacks its symbol raises `RuntimeError`.
+
+| Operation | Usage |
+|---|---|
+| `ggml_flash_attn_ext_set_sinks(a, sinks)` | Supply one F32 sink per query head. Pass `None` to clear the sinks. |
+| `ggml_flash_attn_ext_set_bias(a, bias, bias_idxs)` | Supply an F32 bias table and I32 indices. Pass `None` for both to clear the bias. Supplying a table without indices triggers a native assertion in the bundled revision. |
+| `ggml_mul_mat_ext` / `ggml_mul_mat_id_ext` | Build dense or expert matrix products. Use `ggml_needs_scale(weight_type)` to check whether to supply a weight scale. |
+
+Existing callers can still use `ggml_flash_attn_ext_add_indexed_bias` and
+`ggml_flash_attn_ext_has_indexed_bias`. GGML marks both deprecated. The
+suggested query replacement, `ggml_flash_attn_ext_bias_is_indexed`, is an
+internal inline helper with no exported symbol.
 
 ## Sampler parameters
 
@@ -97,7 +114,7 @@ for request defaults and Mirostat precedence.
 model open while querying it. `llama_vocab_type(vocab)` returns a member of
 `LlamaVocabType`, including `LLAMA_VOCAB_TYPE_PLAMO3 = 8`. The separately exposed
 `llama_vocab_pre_type` enum follows the internal `llama-vocab.h`, including
-`SOPRANO = 65` and `TEKKEN_NUM3 = 66`; it is not the return type of
+`SOPRANO = 65`, `TEKKEN_NUM3 = 66`, `ZONOS3 = 67`, and `RAON = 68`; it is not the return type of
 `llama_vocab_type()` and does not imply a public pre-tokenizer query function.
 
 Special-token queries preserve `LLAMA_TOKEN_NULL` (`-1`) for absent tokens.
@@ -124,9 +141,10 @@ the result may contain embedded NUL bytes.
 ## Optional staging extensions
 
 The staging APIs in [`llama-ext.h`](../../../vendor/llama.cpp/src/llama-ext.h)
-allow breaking changes and C++ types. Python binds the 21 declarations whose
-signatures can be represented directly with ctypes, including model queries,
-quantization helpers, and graph reservation. Speculative feature transfer is
+allow breaking changes and C++ types. Python binds model queries, quantization
+helpers, graph reservation, and the per-entry decision-order and decision-group
+setters. See the [batch submission rules](LlamaBatch.md#submission-and-outputs)
+for range and context restrictions. Speculative feature transfer is
 now part of the public C API described below.
 
 Each binding accepts a plain C symbol and platform-specific MSVC, Mach-O, and
@@ -203,9 +221,9 @@ A missing public C export prevents import and requires matching native libraries
 
 ## APIs requiring a C++ bridge
 
-Five staging declarations are intentionally unavailable as direct Python
-bindings: `llama_arch_all`, `llama_arch_from_string`, `llama_arch_kv_name`,
-`llama_get_memory_breakdown`, and `llama_memory_get_buffers`. Their signatures
+Direct ctypes bindings omit `llama_arch_all`, `llama_arch_from_string`,
+`llama_arch_kv_name`, `llama_get_memory_breakdown`, `llama_memory_get_tensors`,
+and `llama_memory_get_buffers`. Their signatures
 use `std::string`, `std::vector`, or `std::map`; exported symbols alone do not
 make those types safe to pass through ctypes. They require a C++ bridge that
 exposes C-compatible arguments, results, and ownership.
