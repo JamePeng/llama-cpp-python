@@ -7,6 +7,82 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.9] Inkling 2 Mini Image Chat with DFlash2 or DSpark and Python Inference Migration to `llama_batch_ext`
+
+- Inkling 2 Mini image chat with DFlash2 and DSpark
+
+    - Chat with images using the Inkling 2 Mini target GGUF and its vision
+    projector. To enable speculative decoding, load the matching DFlash2 or
+    DSpark draft GGUF. [Model downloads](https://huggingface.co/JamePeng2023/Inkling-2-Mini-GGUF)
+    - On a single RTX 5090, the same text completion and two image requests
+    finished in **1.726 s with DFlash2 (1.61×)** and **1.885 s with DSpark
+    (1.48×)**, down from **2.782 s** with speculation off. All three modes
+    returned identical text. End-to-end throughput rose from **71.9 tok/s** to
+    **115.9 tok/s** with DFlash2 and **106.1 tok/s** with DSpark.
+    [Runnable example and benchmark details](docs/wiki/examples/vision/vision-inkling2.md)
+
+- Python inference now uses `llama_batch_ext`
+
+    - Text generation, embeddings, MTP, and DFlash now submit extended batches.
+    The low-level examples use the same API. Custom speculative engines can
+    continue using the existing batch processing hook.
+    - Prefill can retry a smaller range of tokens. Speculative verification keeps
+    each draft block in one batch so the target verifies the block together.
+    - Non-causal decode raises `ValueError` before inference if the submitted entry
+    count exceeds `n_ubatch`. For extended batches, only the selected range counts.
+    - `LlamaBatchExt` accepts decision groups and decision order per entry, including
+    bulk insertions. On contexts with memory, encoding or decoding a range that
+    contains a nonzero `decision_group` raises `ValueError`. Ranges containing
+    only group zero remain valid.
+    - Device embedding rows can carry a host hidden state or reference a NextN
+    state row on the device. The Wiki documents host state widths for MTP,
+    LiliCorr, and Inkling 2 DSpark drafts with an RNN Markov head.
+    [Batch API and examples](docs/wiki/modules/LlamaBatch.md)
+    - The runtime checks that recurrent rollback fits in the microbatch and limits
+    the snapshots it reserves automatically for both target and draft models.
+
+- Other changes
+    - GGML scaled matrix multiplication and native enums
+        - Bind `ggml_needs_scale`, `ggml_mul_mat_ext`, and `ggml_mul_mat_id_ext`
+        for dense and expert matrix multiplication with FP8 E4M3 and NVFP4
+        weights. All three bindings are optional so older GGML builds still load.
+        - Expose 38 GGML and GGUF enum members covering pooling, interpolation,
+        sort order, thread priority, backend split axes, and GGUF metadata types.
+        Add the ZONOS3 and RAON pre-tokenizer types.
+
+    - Native bindings and RPC diagnostics
+        - Bind `ggml_sigmoid_back` and gated delta net replay. Expose the backend
+        device capability `fast_async_host_input`.
+        - Set or clear Flash Attention sinks and indexed bias with
+        `ggml_flash_attn_ext_set_sinks` and `ggml_flash_attn_ext_set_bias`
+        on GGML builds that export them. Supply an F32 bias table with I32
+        indices, or pass `None` for both to clear it. The deprecated indexed
+        bias helpers remain available.
+        - Align `llama_model_quantize_params` and the `llama_quant_free` signature
+        with the vendor headers.
+        - Report the client protocol as `10.0.2` in RPC handshake errors.
+
+    - Streamline the Python runtime tests by removing standalone checks for
+    unused low-level GGML operations and token embedding row lookups. Group
+    MoE cache share validation and settings restoration in one test.
+
+- Wiki updates
+    - Clarify when BOS can serve as a classification token after removal of the
+    CLS accessor. Document Flash Attention bias requirements and the llama-ext
+    memory queries that need a C++ bridge. [Bindings reference](docs/wiki/modules/LlamaCppBindings.md)
+    - Show the MiniCPM-OCR 1.0 message order with the generic MTMD handler.
+    Send the image first, followed by the literal prompt `Text Recognition:`.
+    [Multimodal guide](docs/wiki/modules/LlamaMultimodal.md)
+    - Explain how MTMD pads Qwen3-Omni audio embeddings to the deepstack vision
+    row width before decoding. [MTMD bindings](docs/wiki/modules/MTMDCppBindings.md)
+    - Correct the `reset_logging` import to `llama_cpp._logger` and clarify
+    that `clear_log_filters()` also clears the default filters. [Logging guide](docs/wiki/modules/Logger.md)
+
+- feat: Sync llama.cpp llama/mtmd/ggml API Binding 20261201
+
+More information see: https://github.com/JamePeng/llama-cpp-python/compare/ef94af52be6d1d9ab22a5905eec1aec9d411de30...bcda7a8d01d81ba2b091ad37d4d00753075757e6
+
+
 ## [0.4.8] Expanded TTS and Voice Cloning, YuE2 Stereo Song Generation, and llama.cpp 1.0 API Alignment
 
 - fix(mtmd): align duplex capability reporting and audio model IDs
