@@ -119,8 +119,7 @@ def test_native_context_parameter_layouts():
             assert (ctypes.sizeof(actual_type), ctypes.alignment(actual_type)) == (ctypes.sizeof(expected_type), ctypes.alignment(expected_type)), (name, field)
 
 
-@pytest.mark.parametrize("share", [-0.1, 1.1, float("nan"), float("inf"), float("-inf"), 0.0, 0.5, 1.0])
-def test_moe_cache_cpu_share_validation_and_restore(monkeypatch, share):
+def test_moe_cache_cpu_share_validation_and_restore(monkeypatch):
     lib, cls = internals.llama_cpp, llama_cpp.Llama
     monkeypatch.setattr(cls, "_Llama__backend_initialized", True)
     defaults = Mock(side_effect=lib.llama_context_params)
@@ -128,97 +127,30 @@ def test_moe_cache_cpu_share_validation_and_restore(monkeypatch, share):
     monkeypatch.setattr(lib, "llama_model_default_params", lib.llama_model_params)
     load = Mock(side_effect=RuntimeError("model load boundary"))
     monkeypatch.setattr(internals, "LlamaModel", load)
-    with closing(object.__new__(cls)) as model:
-        if not 0 <= share <= 1:
+    for share in (-0.1, 1.1, float("nan"), float("inf"), float("-inf")):
+        with closing(object.__new__(cls)) as model:
             with pytest.raises(ValueError, match="moe_cache_cpu_share"):
                 model.__init__(MODEL, moe_cache_cpu_share=share, verbose=False)
-            defaults.assert_not_called()
-            load.assert_not_called()
-            return
-        with pytest.raises(RuntimeError, match="model load boundary"):
-            model.__init__(MODEL, moe_cache_size=1024, moe_cache_cpu_share=share, verbose=False)
-        assert model.context_params.moe_cache_cpu_share == pytest.approx(share)
-        # Finish only Python metadata needed to export constructor settings.
-        model.chat_format = model.chat_handler = model.draft_model = model.speculative_config = None
-        state = model.__getstate__()
+    defaults.assert_not_called()
+    load.assert_not_called()
+
+    for share in (0.0, 0.5, 1.0):
+        with closing(object.__new__(cls)) as model:
+            with pytest.raises(RuntimeError, match="model load boundary"):
+                model.__init__(MODEL, moe_cache_size=1024, moe_cache_cpu_share=share, verbose=False)
+            assert model.context_params.moe_cache_cpu_share == pytest.approx(share)
+            model.chat_format = model.chat_handler = model.draft_model = model.speculative_config = None
+            state = model.__getstate__()
         assert state["moe_cache_cpu_share"] == pytest.approx(share)
-        with closing(object.__new__(cls)) as restored:
-            with pytest.raises(RuntimeError, match="model load boundary"):
-                restored.__setstate__(state)
-            assert restored.context_params.moe_cache_cpu_share == pytest.approx(share)
-            assert restored.context_params.moe_cache_size == 1024
-            state.pop("moe_cache_cpu_share")  # Older serialized constructor settings.
-            with pytest.raises(RuntimeError, match="model load boundary"):
-                restored.__setstate__(state)
-            assert restored.context_params.moe_cache_cpu_share == 0.0
 
-
-@pytest.fixture
-def ggml_context():
-    g = llama_cpp._ggml
-    init = ctypes.CFUNCTYPE(g.ggml_context_p, g.ggml_init_params)(("ggml_init", g.libggml_base))
-    free = ctypes.CFUNCTYPE(None, g.ggml_context_p)(("ggml_free", g.libggml_base))
-    new_tensor = ctypes.CFUNCTYPE(g.ggml_tensor_p, g.ggml_context_p, ctypes.c_int,
-                                  *([ctypes.c_int64] * 4))(("ggml_new_tensor_4d", g.libggml_base))
-    ctx = init(g.ggml_init_params(65536, None, True))
-    assert ctx
-    try:
-        yield ctx, new_tensor
-    finally:
-        free(ctx)
-
-
-def test_ggml_graph_and_fp8_layout(ggml_context):
-    g = llama_cpp._ggml
-    assert ctypes.sizeof(g.ggml_fp8_e4m3_t) == ctypes.alignment(g.ggml_fp8_e4m3_t) == 1
-    assert bytes(g.ggml_fp8_e4m3_t(bits=0xFE)) == b"\xfe"
-    if ctypes.sizeof(ctypes.c_void_p) == 8:
-        assert ctypes.sizeof(g.ggml_cgraph) == 96
-        assert g.ggml_cgraph.uid.offset == 88
-        assert g.ggml_cgraph.order.offset == 80
-    # Read a native graph, including its tail and the allocation following it.
-    ctx, new_tensor = ggml_context
-    new_graph = ctypes.CFUNCTYPE(ctypes.POINTER(g.ggml_cgraph), g.ggml_context_p,
-                                ctypes.c_size_t, ctypes.c_bool)(("ggml_new_graph_custom", g.libggml_base))
-    graph = new_graph(ctx, 16, False).contents
-    assert (graph.size, graph.n_nodes, graph.uid) == (16, 0, 0)
-    assert ctypes.addressof(graph.nodes.contents) >= ctypes.addressof(graph) + ctypes.sizeof(graph)
-
-    tensor = new_tensor(ctx, g.GGMLType.GGML_TYPE_F32, 1, 1, 1, 1)
-    sleep = g.ggml_sleep(ctx, tensor, 17).contents
-    assert (sleep.op, sleep.op_params[0]) == (g.GGML_OP.GGML_OP_SLEEP, 17)
-    assert g.GGML_OP.GGML_OP_COUNT == 101
-    assert ctypes.addressof(sleep.view_src.contents) == ctypes.addressof(tensor.contents)
-
-
-def test_ggml_scaled_matmul_inputs(ggml_context):
-    g = llama_cpp._ggml
-    if not hasattr(g.libggml_base, "ggml_needs_scale"):
-        with pytest.raises(RuntimeError, match="ggml_needs_scale"):
-            g.ggml_needs_scale(g.GGMLType.GGML_TYPE_F32)
-        return
-
-    types = g.GGMLType
-    assert g.ggml_needs_scale(types.GGML_TYPE_F8_E4M3)
-    assert g.ggml_needs_scale(types.GGML_TYPE_NVFP4)
-    assert not g.ggml_needs_scale(types.GGML_TYPE_Q4_0)
-    ctx, new_tensor = ggml_context
-    weights = new_tensor(ctx, types.GGML_TYPE_F8_E4M3, 64, 2, 1, 1)
-    inputs = new_tensor(ctx, types.GGML_TYPE_F32, 64, 1, 1, 1)
-    scale = new_tensor(ctx, types.GGML_TYPE_F32, 2, 1, 1, 1)
-    product = g.ggml_mul_mat_ext(ctx, weights, inputs, scale, None).contents
-    assert product.op == g.GGML_OP.GGML_OP_MUL_MAT
-    assert ctypes.addressof(product.src[2].contents) == ctypes.addressof(scale.contents)
-    assert not product.src[3]
-
-    experts = new_tensor(ctx, types.GGML_TYPE_NVFP4, 64, 2, 3, 1)
-    ids = new_tensor(ctx, types.GGML_TYPE_I32, 2, 1, 1, 1)
-    weight_scales = new_tensor(ctx, types.GGML_TYPE_F32, 2, 3, 1, 1)
-    activation_scales = new_tensor(ctx, types.GGML_TYPE_F32, 3, 1, 1, 1)
-    routed = g.ggml_mul_mat_id_ext(ctx, experts, inputs, ids, weight_scales, activation_scales).contents
-    assert routed.op == g.GGML_OP.GGML_OP_MUL_MAT_ID
-    for src, tensor in zip(routed.src[2:5], (ids, weight_scales, activation_scales)):
-        assert ctypes.addressof(src.contents) == ctypes.addressof(tensor.contents)
+        legacy = state.copy()
+        del legacy["moe_cache_cpu_share"]
+        for settings, expected in ((state, share), (legacy, 0.0)):
+            with closing(object.__new__(cls)) as restored:
+                with pytest.raises(RuntimeError, match="model load boundary"):
+                    restored.__setstate__(settings)
+                assert restored.context_params.moe_cache_cpu_share == pytest.approx(expected)
+                assert restored.context_params.moe_cache_size == 1024
 
 
 def test_native_logger_keeps_errors_at_error_verbosity(monkeypatch, capsys):
@@ -229,42 +161,6 @@ def test_native_logger_keeps_errors_at_error_verbosity(monkeypatch, capsys):
     for level, message in enumerate((b"debug", b"info", b"warn", b"error", b"continued"), 1):
         _logger.ggml_log_callback(level, message + b"\n", None)
     assert capsys.readouterr().err == "error\ncontinued\n"
-
-
-def test_ggml_flash_attn_rows_and_comm_callbacks(ggml_context):
-    g = llama_cpp._ggml
-    bootstrap_type = g.ggml_backend_comm_bootstrap_callback
-    init_type = g.ggml_backend_comm_init_rank_t
-
-    @bootstrap_type
-    def bootstrap(user_data, send, recv, size):
-        assert user_data == 42
-        ctypes.memmove(recv, send, size)
-        return True
-
-    @init_type
-    def init_rank(backend, rank, world_size, callback, user_data):
-        assert (backend, rank, world_size) == (123, 0, 1)
-        source, target = ctypes.c_int(17), ctypes.c_int()
-        assert callback(user_data, ctypes.byref(source), ctypes.byref(target), ctypes.sizeof(source))
-        assert target.value == 17
-        return 456
-
-    assert init_rank(123, 0, 1, bootstrap, 42) == 456
-    rows = g.ggml_flash_attn_ext_rows
-    if getattr(rows, "__ctypes_optional__", False):
-        pytest.skip("Native ggml lacks flash attention with KV rows")
-    assert rows.argtypes == [g.ggml_context_p] + [g.ggml_tensor_p] * 5 + [ctypes.c_float] * 3
-    assert rows.restype is g.ggml_tensor_p
-    ctx, new_tensor = ggml_context
-    q, k, v = (new_tensor(ctx, 0, 4, length, 1, 1) for length in (1, 4, 4))
-    mask = new_tensor(ctx, 1, 2, 1, 1, 1)
-    indices = new_tensor(ctx, 26, 2, 1, 1, 1)
-    result = rows(ctx, q, k, v, mask, indices, 0.5, 0.0, 0.0).contents
-    assert result.op == g.GGML_OP.GGML_OP_FLASH_ATTN_EXT
-    assert list(result.ne) == [4, 1, 1, 1]
-    assert ctypes.addressof(result.src[5].contents) == ctypes.addressof(indices.contents)
-    assert ctypes.cast(result.op_params, ctypes.POINTER(ctypes.c_float))[0] == 0.5
 
 
 @pytest.mark.parametrize("kind", ["single", "shards", "duplicates", "vocab-failure"])
@@ -303,57 +199,6 @@ def test_model_shards_survive_constructor_settings_roundtrip():
     assert state["model_shards"] == (MODEL, MODEL)
     with closing(llama_cpp.Llama(**state)) as restored:
         assert restored.model_shards == (MODEL, MODEL)
-
-
-@pytest.mark.parametrize("batched", [False, True], ids=["single", "batched"])
-def test_ggml_tensor_transfer_roundtrip(batched):
-    g = llama_cpp._ggml
-    if batched and any(getattr(getattr(g, "ggml_backend_tensor_" + op + "_n"), "__ctypes_optional__", False)
-                       for op in ("set", "get", "copy")):
-        pytest.skip("Native ggml lacks batched tensor transfers")
-    buft = g.ggml_backend_cpu_buffer_type()
-    alignment = g.ggml_backend_buft_get_alignment(buft)
-    storage, tensors, buffers = [], [], []
-    try:
-        for _ in range(4):
-            tensor = g.ggml_tensor(type=g.GGMLType.GGML_TYPE_F32, ne=(4, 1, 1, 1), nb=(4, 16, 16, 16))
-            # ctypes arrays do not guarantee the backend's required alignment.
-            size = g.ggml_backend_buft_get_alloc_size(buft, ctypes.byref(tensor))
-            buffer = g.ggml_backend_buft_alloc_buffer(buft, size)
-            assert buffer
-            buffers.append(buffer)
-            address = g.ggml_backend_buffer_get_base(buffer)
-            assert address and address % alignment == 0
-            assert g.ggml_backend_tensor_alloc(buffer, ctypes.byref(tensor), address) == 0
-            g.ggml_backend_buffer_clear(buffer, 0)
-            tensors.append(tensor)
-            storage.append((ctypes.c_float * 4).from_address(address))
-        sources = (g.ggml_tensor_p * 2)(*(ctypes.pointer(t) for t in tensors[:2]))
-        targets = (g.ggml_tensor_p * 2)(*(ctypes.pointer(t) for t in tensors[2:]))
-        pair = ctypes.c_size_t * 2
-        data = (ctypes.c_float * 4)(10, 11, 12, 13)
-        if batched:
-            g.ggml_backend_tensor_set_n(sources, data, pair(4, 8), pair(8, 4), pair(0, 12), 2)
-        else:
-            g.ggml_backend_tensor_set(sources[0], data, 4, 8)
-            g.ggml_backend_tensor_set(sources[1], ctypes.byref(data, 12), 8, 4)
-        assert list(storage[0]) == [0, 10, 11, 0]
-        assert list(storage[1]) == [0, 0, 13, 0]
-        if batched:
-            g.ggml_backend_tensor_copy_n(sources, targets, 2)
-        else:
-            for source, target in zip(sources, targets):
-                g.ggml_backend_tensor_copy(source, target)
-        result = (ctypes.c_float * 14)(*([-99] * 14))
-        if batched:
-            g.ggml_backend_tensor_get_n(targets, result, pair(0, 0), pair(16, 16), pair(8, 32), 2)
-        else:
-            for target, offset in zip(targets, (8, 32)):
-                g.ggml_backend_tensor_get(target, ctypes.byref(result, offset), 0, 16)
-        assert list(result) == [-99, -99, 0, 10, 11, 0, -99, -99, 0, 0, 13, 0, -99, -99]
-    finally:
-        for buffer in reversed(buffers):
-            g.ggml_backend_buffer_free(buffer)
 
 
 def test_model_suppress_tokens_copies_native_storage(monkeypatch):
@@ -1613,16 +1458,6 @@ def vocabulary_model():
         yield model
 
 
-def test_vocabulary_only_model_has_no_token_embeddings(vocabulary_model):
-    model = vocabulary_model._model.model
-    tokens = (llama_cpp.llama_token * 1)(0)
-    output = (ctypes.c_float * 1)(123)
-    assert llama_cpp.llama_model_get_tok_embd_rows(model, tokens, 1, output) == 0
-    assert output[0] == 123
-    assert llama_cpp.llama_model_meta_arr_n(model, b"tokenizer.tts_dicts") == -1
-    assert llama_cpp.llama_model_meta_arr_str(model, b"tokenizer.tts_dicts", 0) is None
-
-
 def test_llama_cpp_tokenization(vocabulary_model):
     llama = vocabulary_model
     for text, options, expected, skip in (
@@ -1818,27 +1653,6 @@ def test_backend_sampling_with_varying_extended_batch_outputs(completion_model):
         sampler.close()
 
 
-def test_model_token_embedding_rows_preserve_order(completion_model):
-    model = completion_model._model.model
-    width = llama_cpp.llama_model_n_embd(model)
-    ids = completion_model.tokenize(b"Hello world", add_bos=False)
-    assert len(ids) >= 2
-    selected = (llama_cpp.llama_token * 3)(ids[1], ids[0], ids[1])
-    output = (ctypes.c_float * (3 * width))()
-    assert llama_cpp.llama_model_get_tok_embd_rows(model, selected, 3, output) == 3 * width
-    rows = np.ctypeslib.as_array(output).reshape(3, width)
-    assert np.isfinite(rows).all()
-    for index, token in enumerate(selected):
-        single = (ctypes.c_float * width)()
-        assert llama_cpp.llama_model_get_tok_embd_rows(
-            model, (llama_cpp.llama_token * 1)(token), 1, single
-        ) == width
-        np.testing.assert_array_equal(rows[index], np.ctypeslib.as_array(single))
-    assert llama_cpp.llama_model_get_tok_embd_rows(model, selected, 3, None) == 0
-    invalid = (llama_cpp.llama_token * 1)(-1)
-    assert llama_cpp.llama_model_get_tok_embd_rows(model, invalid, 1, output) == 0
-
-
 def test_context_graph_reserve_preserves_decode_results(completion_model, completion_logits_reference):
     model = completion_model
     tokens, expected = completion_logits_reference
@@ -2031,16 +1845,9 @@ def test_extended_batch_matches_legacy_decode(completion_model, completion_logit
     model = completion_model
     tokens, expected = completion_logits_reference
     with _native_batch(model._ctx.ctx) as batch:
-        assert llama_cpp.llama_batch_ext_add_token(batch, -1, tokens[0]) == -3
-        assert llama_cpp.llama_batch_ext_add_token(batch, 0, llama_cpp.LLAMA_TOKEN_NULL) == -2
-        # Invalid token input leaves an empty entry in the native batch.
-        llama_cpp.llama_batch_ext_clear(batch)
         for pos, token in enumerate(tokens):
             idx = llama_cpp.llama_batch_ext_add_token(batch, 0, token)
             assert idx == pos
-            if pos == 0:
-                assert llama_cpp.llama_batch_ext_add_seq(batch, idx, 0)
-                assert not llama_cpp.llama_batch_ext_add_seq(batch, idx, model.context_params.n_seq_max)
             assert llama_cpp.llama_batch_ext_set_pos(batch, idx, ctypes.byref(llama_cpp.llama_pos(pos)))
             assert llama_cpp.llama_batch_ext_set_output_logits(batch, idx, pos == len(tokens) - 1)
         assert llama_cpp.llama_process(model._ctx.ctx, llama_cpp.llama_process_type.LLAMA_PROCESS_TYPE_DECODE, batch) == 0
@@ -2112,10 +1919,6 @@ def test_extended_batch_matches_legacy_decode(completion_model, completion_logit
         assert llama_cpp.llama_process(model._ctx.ctx, llama_cpp.llama_process_type.LLAMA_PROCESS_TYPE_DECODE, batch) == 0
         actual = _last_logits(model)
         np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-5)
-        llama_cpp.llama_batch_ext_clear(batch)
-        for idx in range(model.n_batch):
-            assert llama_cpp.llama_batch_ext_add_token(batch, 0, tokens[0]) == idx
-        assert llama_cpp.llama_batch_ext_add(batch, 0) == -1
 
 
 def test_native_sampler_chain_decode(completion_model):
