@@ -338,6 +338,7 @@ if (LLAMA_BUILD)
         ggml-et
         ggml-hexagon
         ggml-hip
+        ggml-hrx
         ggml-metal
         ggml-musa
         ggml-opencl
