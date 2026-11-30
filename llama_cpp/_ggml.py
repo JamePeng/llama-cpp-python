@@ -866,6 +866,10 @@ def ggml_mul_mat_id_ext(ctx, experts, b, ids, scale_weight, scale_activations):
     ...
 
 
+# GGML_API struct ggml_tensor * ggml_flash_attn_ext_rows(
+#         struct ggml_context * ctx, struct ggml_tensor * q, struct ggml_tensor * k,
+#         struct ggml_tensor * v, struct ggml_tensor * mask, struct ggml_tensor * kv_rows,
+#         float scale, float max_bias, float logit_softcap);
 @ggml_base_function(
     "ggml_flash_attn_ext_rows",
     [ggml_context_p, ggml_tensor_p, ggml_tensor_p, ggml_tensor_p,
@@ -881,18 +885,41 @@ def ggml_flash_attn_ext_rows(ctx, q, k, v, mask, kv_rows, scale, max_bias, logit
     """
     ...
 
-# GGML_API bool ggml_flash_attn_ext_has_indexed_bias(const struct ggml_tensor * a);
-@ggml_base_function("ggml_flash_attn_ext_has_indexed_bias", [ggml_tensor_p], ctypes.c_bool)
-def ggml_flash_attn_ext_has_indexed_bias(a):
-    """Return whether a flash-attention node uses an indexed bias table."""
+# GGML_API void ggml_flash_attn_ext_set_sinks(struct ggml_tensor * a, struct ggml_tensor * sinks);
+@ggml_base_function("ggml_flash_attn_ext_set_sinks", [ggml_tensor_p] * 2, None, required=False)
+def ggml_flash_attn_ext_set_sinks(a, sinks):
+    """Set one F32 attention sink per query head, or pass None to clear the sinks."""
     ...
 
 
-# GGML_API void ggml_flash_attn_ext_add_indexed_bias(struct ggml_tensor * a,
-#         struct ggml_tensor * table, struct ggml_tensor * indices);
+# GGML_API void ggml_flash_attn_ext_set_bias(struct ggml_tensor * a,
+#         struct ggml_tensor * bias, struct ggml_tensor * bias_idxs);
+@ggml_base_function("ggml_flash_attn_ext_set_bias", [ggml_tensor_p] * 3, None, required=False)
+def ggml_flash_attn_ext_set_bias(a, bias, bias_idxs):
+    """Set an F32 bias table with I32 indices, or pass None for both to clear it.
+
+    The current native implementation asserts if a bias is supplied without indices.
+    """
+    ...
+
+
+# GGML_DEPRECATED(GGML_API bool ggml_flash_attn_ext_has_indexed_bias(const struct ggml_tensor * a),
+#         "use ggml_flash_attn_ext_bias_is_indexed instead");
+@ggml_base_function("ggml_flash_attn_ext_has_indexed_bias", [ggml_tensor_p], ctypes.c_bool)
+def ggml_flash_attn_ext_has_indexed_bias(a):
+    """Return whether a flash-attention node uses an indexed bias table.
+
+    Deprecated by GGML. Its replacement, ggml_flash_attn_ext_bias_is_indexed,
+    is an internal static inline helper in ggml-impl.h.
+    """
+    ...
+
+
+# GGML_DEPRECATED(GGML_API void ggml_flash_attn_ext_add_indexed_bias(struct ggml_tensor * a,
+#         struct ggml_tensor * bias, struct ggml_tensor * bias_idxs), "use ggml_flash_attn_ext_set_bias instead");
 @ggml_base_function("ggml_flash_attn_ext_add_indexed_bias", [ggml_tensor_p] * 3, None)
 def ggml_flash_attn_ext_add_indexed_bias(a, table, indices):
-    """Attach an F32 bias table and I32 indices, or pass None for both to clear them."""
+    """Deprecated by GGML. Use ggml_flash_attn_ext_set_bias on newer builds."""
     ...
 
 
