@@ -5954,6 +5954,98 @@ def llama_model_set_attn_rot(model: llama_model_p, value: bool) -> None:
     """Toggle KV attention rotation for contexts subsequently created from this model."""
     ...
 
+# LLAMA_API bool llama_batch_ext_set_pool_span(struct llama_batch_ext * batch, int32_t idx, int32_t span);
+@ctypes_function_llama_ext(
+    [
+        "llama_batch_ext_set_pool_span",
+        "?llama_batch_ext_set_pool_span@@YA_NPEAUllama_batch_ext@@HH@Z",
+        "__Z29llama_batch_ext_set_pool_spanP15llama_batch_extii",
+        "_Z29llama_batch_ext_set_pool_spanP15llama_batch_extii",
+    ],
+    [llama_batch_ext_p_ctypes, ctypes.c_int32, ctypes.c_int32],
+    ctypes.c_bool,
+    required=False,
+)
+def llama_batch_ext_set_pool_span(batch: llama_batch_ext_p, idx: int, span: int, /) -> bool:
+    """Assign entry idx to a pooling span. Zero clears the assignment.
+
+    A positive span ID identifies one contiguous run in one sequence. A batch
+    with spans must fit in one physical microbatch. Returns false for an
+    invalid entry index or a negative span ID.
+    """
+    ...
+
+
+class llama_pool_span_type(enum.IntEnum):
+    """Pooling role for an entire span. DEFAULT uses the context pooling type."""
+
+    LLAMA_POOL_SPAN_TYPE_DEFAULT = 0
+    LLAMA_POOL_SPAN_TYPE_DECISION_QUESTION_NOUL = 1
+    LLAMA_POOL_SPAN_TYPE_DECISION_QUESTION_CHOICE = 2
+    LLAMA_POOL_SPAN_TYPE_DECISION_QUESTION_SCORE = 3
+    LLAMA_POOL_SPAN_TYPE_DECISION_OPTION = 4
+
+
+# LLAMA_API bool llama_batch_ext_set_pool_span_type(struct llama_batch_ext * batch, int32_t span, enum llama_pool_span_type type);
+@ctypes_function_llama_ext(
+    [
+        "llama_batch_ext_set_pool_span_type",
+        "?llama_batch_ext_set_pool_span_type@@YA_NPEAUllama_batch_ext@@HW4llama_pool_span_type@@@Z",
+        "__Z34llama_batch_ext_set_pool_span_typeP15llama_batch_exti20llama_pool_span_type",
+        "_Z34llama_batch_ext_set_pool_span_typeP15llama_batch_exti20llama_pool_span_type",
+    ],
+    [llama_batch_ext_p_ctypes, ctypes.c_int32, ctypes.c_int],
+    ctypes.c_bool,
+    required=False,
+)
+def llama_batch_ext_set_pool_span_type(batch: llama_batch_ext_p, span: int, span_type: int, /) -> bool:
+    """Set the role of a positive span ID. Returns false for an invalid ID or role."""
+    ...
+
+
+# LLAMA_API float * llama_get_embeddings_pool_span(struct llama_context * ctx, int32_t span);
+@ctypes_function_llama_ext(
+    [
+        "llama_get_embeddings_pool_span",
+        "?llama_get_embeddings_pool_span@@YAPEAMPEAUllama_context@@H@Z",
+        "__Z30llama_get_embeddings_pool_spanP13llama_contexti",
+        "_Z30llama_get_embeddings_pool_spanP13llama_contexti",
+    ],
+    [llama_context_p_ctypes, ctypes.c_int32],
+    ctypes.POINTER(ctypes.c_float),
+    required=False,
+)
+def llama_get_embeddings_pool_span(ctx: llama_context_p, span: int, /) -> CtypesArray[ctypes.c_float]:
+    """Return the span's borrowed output from the last batch, or NULL if absent.
+
+    Copy n_embd_out floats for a pooled embedding or one float for a decision
+    option score before evaluating another batch on this context.
+    """
+    ...
+
+
+# LLAMA_API bool llama_batch_ext_set_attn_scope(struct llama_batch_ext * batch, int32_t idx, int32_t scope);
+@ctypes_function_llama_ext(
+    [
+        "llama_batch_ext_set_attn_scope",
+        "?llama_batch_ext_set_attn_scope@@YA_NPEAUllama_batch_ext@@HH@Z",
+        "__Z30llama_batch_ext_set_attn_scopeP15llama_batch_extii",
+        "_Z30llama_batch_ext_set_attn_scopeP15llama_batch_extii",
+    ],
+    [llama_batch_ext_p_ctypes, ctypes.c_int32, ctypes.c_int32],
+    ctypes.c_bool,
+    required=False,
+)
+def llama_batch_ext_set_attn_scope(batch: llama_batch_ext_p, idx: int, scope: int, /) -> bool:
+    """Set an entry's attention scope for packed inputs on a context without memory.
+
+    Scope zero is shared. Full-attention layers hide entries in other positive
+    scopes. Returns false for an invalid entry index or a negative scope.
+    """
+    ...
+
+
+# Legacy decision batch API for builds predating pooling spans and attention scopes.
 # // Marks the entries that a joint decision head (clef) reads, the default is 0
 # // See https://github.com/ggml-org/llama.cpp/pull/29831 for details
 # // A run of entries with the same value is one span, spans must be separated by entries with value 0
