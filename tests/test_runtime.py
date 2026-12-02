@@ -227,6 +227,30 @@ def test_restore_legacy_embedding_setting(settings, expected):
         assert model.n_keep == 256
 
 
+@pytest.mark.parametrize("options, expected_count", [
+    ({}, 0),
+    ({"use_infill": True}, 1),
+    ({"use_infill": True, "mirostat_mode": 2}, 0),
+])
+def test_completion_native_infill_sampler(monkeypatch, options, expected_count):
+    names = []
+    with closing(llama_cpp.Llama(MODEL, vocab_only=True, n_ctx=64, verbose=False)) as model:
+        def inspect_chain(*args, **kwargs):
+            chain = model._sampling_ctx.sampler_chain.sampler
+            for i in range(llama_cpp.llama_sampler_chain_n(chain)):
+                names.append(llama_cpp.llama_sampler_name(llama_cpp.llama_sampler_chain_get(chain, i)))
+            # The vocabulary fixture has no weights to decode the prompt.
+            raise internals.LlamaDecodeAbort()
+
+        monkeypatch.setattr(model, "eval", inspect_chain)
+        model.create_completion("hello", max_tokens=1, **options)
+
+    assert names
+    assert names.count(b"infill") == expected_count
+    if expected_count:
+        assert names[-2] == b"infill"  # After candidate filters and before token selection.
+
+
 def test_model_suppress_tokens_copies_native_storage(monkeypatch):
     for tokens in ([], [3, 1, 3]):
         storage = (ctypes.c_int32 * len(tokens))(*tokens)

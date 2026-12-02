@@ -2340,6 +2340,9 @@ class Llama:
             reasoning_start_max_tokens=reasoning_start_max_tokens,
         )
 
+        if use_infill:
+            params.samplers.append(CommonSamplerType.INFILL)
+
         # Register custom python-level logits processors if provided
         if logits_processor:
             def adapter(token_data_array: llama_cpp_lib.llama_token_data_array):

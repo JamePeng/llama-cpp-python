@@ -3390,12 +3390,7 @@ class LlamaSamplingContext:
         if logit_bias:
             s.add_logit_bias(m.n_vocab(), logit_bias)
 
-        # --- 2. Usage-Specific Samplers (Infill) ---
-        # If Infill is required, it often modifies logits based on prefix/suffix
-        if p.mirostat == 0 and CommonSamplerType.INFILL in p.samplers and m:
-             s.add_infill(m)
-
-        # --- 3. Penalties (Repetition) ---
+        # --- 2. Penalties (Repetition) ---
         # Note: In some implementations, penalties come before other samplers
         if p.mirostat == 0 and CommonSamplerType.PENALTIES in p.samplers:
             s.add_penalties(
@@ -3406,7 +3401,7 @@ class LlamaSamplingContext:
                 p.penalty_present
             )
 
-        # --- 4. DRY (Don't Repeat Yourself) ---
+        # --- 3. DRY (Don't Repeat Yourself) ---
         if p.mirostat == 0 and CommonSamplerType.DRY in p.samplers and m:
             s.add_dry(
                 m,
@@ -3417,7 +3412,7 @@ class LlamaSamplingContext:
                 p.dry_sequence_breakers
             )
 
-        # --- 5. Reasoning Budget ---
+        # --- 4. Reasoning Budget ---
         #
         # Install before top-k/top-p/min-p filters so the forced end token cannot
         # be removed from the candidate set before forcing happens.
@@ -3477,7 +3472,7 @@ class LlamaSamplingContext:
 
             s.add_custom(rb_sampler)
 
-        # --- 6. Core Sampling Strategies (The "Filter" Loop) ---
+        # --- 5. Core Sampling Strategies (The "Filter" Loop) ---
         # We iterate through the list to preserve user-defined order for these specific samplers
         for stype in p.samplers:
             # Mirostat uses plain temperature and its own selection algorithm.
@@ -3510,10 +3505,13 @@ class LlamaSamplingContext:
             elif stype == CommonSamplerType.TOP_N_SIGMA:
                 s.add_top_n_sigma(p.top_n_sigma)
 
+            elif stype == CommonSamplerType.INFILL:
+                s.add_infill(m)
+
             elif stype == CommonSamplerType.ADAPTIVE_P:
                 use_adaptive_p = True
 
-        # --- 7. Final Distribution / Selection ---
+        # --- 6. Final Distribution / Selection ---
         # Mirostat overrides standard greedy/dist sampling
         if p.mirostat == 1 and m:
             s.add_temp(p.temp)
