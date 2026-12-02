@@ -134,14 +134,14 @@ def test_probe_checks_vendor_handshake_and_device_count(monkeypatch):
             return bytes(chunk)
 
     monkeypatch.setattr(socket, "gethostbyname", lambda host: "127.0.0.1")
+    major, minor, patch = _rpc._RPC_PROTO_MAJOR, _rpc._RPC_PROTO_MINOR, _rpc._RPC_PROTO_PATCH
     for version, device_count, error in (
-        ((10, 0, 0), 2, None),
-        ((10, 0, _rpc._RPC_PROTO_PATCH), 2, None),
-        ((10, 0, 255), 2, None),
-        ((9, 0, 0), 2, "incompatible protocol"),
-        ((11, 0, 0), 2, "incompatible protocol"),
-        ((10, 1, 0), 2, "incompatible protocol"),
-        ((10, 0, 0), 0, "exposed no devices"),
+        ((major, minor, patch), 2, None),
+        ((major, minor, 255), 2, None),
+        ((major - 1, minor, patch), 2, "incompatible protocol"),
+        ((major + 1, minor, patch), 2, "incompatible protocol"),
+        ((major, minor + 1, patch), 2, "incompatible protocol"),
+        ((major, minor, patch), 0, "exposed no devices"),
     ):
         sock = FakeSocket(version, device_count)
         monkeypatch.setattr(socket, "create_connection", lambda *args, **kwargs: sock)

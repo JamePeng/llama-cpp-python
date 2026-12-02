@@ -120,6 +120,23 @@ add_token_embedding(token, embedding, position, seq_ids=(0,), output=False, *, d
 Single-entry methods return an integer logical index. Bulk methods return a tuple
 of logical indices and validate the complete span before appending it.
 
+Use `batch.set_pool_span(index, span)` on the returned indices to assign
+explicit pooling spans. A positive ID identifies one contiguous run with
+the same sequence membership in the submitted range. Zero clears the
+assignment. The entire submitted range must fit in one physical microbatch
+when it contains a span.
+
+Use `batch.set_pool_span_type(span, role)` once per decision question or
+option span. Untyped spans use the context's pooling type. After evaluation,
+`ctx.get_embeddings_pool_span(span)` returns a borrowed pointer or NULL.
+Copy one float for an option score, or `n_embd_out` floats for a pooled
+embedding, before the next evaluation. Legacy decision orders generate a
+span for each contiguous run of the same nonzero role in the submitted range.
+
+`batch.set_attn_scope(index, scope)` sets the attention scope independently
+of pooling. It updates the same value supplied by `decision_group`.
+Explicit IDs and roles survive re-rendering a range. Reset clears them.
+
 Bulk calls accept per-entry output flags, decision orders and decision groups.
 `add_token_embedding()` attaches both a token
 ID and external features to one entry. A submitted range containing such paired

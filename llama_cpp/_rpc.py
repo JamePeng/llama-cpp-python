@@ -10,9 +10,9 @@ from . import _ggml
 
 
 # ggml-rpc.h protocol version and ggml-rpc.cpp command IDs at the bundled vendor revision.
-_RPC_PROTO_MAJOR = 10
+_RPC_PROTO_MAJOR = 11
 _RPC_PROTO_MINOR = 0
-_RPC_PROTO_PATCH = 2
+_RPC_PROTO_PATCH = 0
 _RPC_CMD_HELLO = 14
 _RPC_CMD_DEVICE_COUNT = 15
 _RPC_CONN_CAPS_SIZE = 24

@@ -19,8 +19,8 @@ from typing import (
     TYPE_CHECKING
 )
 
-from dataclasses import dataclass, field
-from itertools import repeat
+from dataclasses import dataclass, field, replace
+from itertools import groupby, repeat
 from collections import deque
 from contextlib import ExitStack
 
@@ -1428,6 +1428,15 @@ class LlamaContext:
         self._assert_ctx()
         return llama_cpp.llama_get_embeddings_seq(self.ctx, seq_id)
 
+    def get_embeddings_pool_span(self, span: int):
+        """Borrow a span's output from the last evaluation, or NULL if absent.
+
+        Copy n_embd_out floats for a pooled embedding or one float for an
+        option score before evaluating another batch on this context.
+        """
+        self._assert_ctx()
+        return llama_cpp.llama_get_embeddings_pool_span(self.ctx, span)
+
     def set_embeddings_nextn(self, enabled: bool, masked: bool) -> None:
         """Configure auxiliary NextN/DFlash output for subsequent evaluations.
 
@@ -1768,6 +1777,12 @@ class LlamaBatchEntry:
     embd_row: Optional[int] = None
     state_row: Optional[int] = None
     decision_group: int = 0
+    pool_span: int = 0
+
+    @property
+    def attn_scope(self) -> int:
+        """Attention scope, also exposed under its original decision_group name."""
+        return self.decision_group
 
 
 class LlamaBatchExt:
@@ -1786,8 +1801,12 @@ class LlamaBatchExt:
       state source. All submitted entries require one; host states cannot mix.
     * ``add_embd_row``: borrowed device features from ctx_other. Every entry in
       the submitted range must be a device row; consume before the peer decodes.
-    * ``decision_order=`` / ``decision_orders=``: decision-head metadata per
-      entry, using values from ``llama_decision_order``.
+    * ``set_pool_span(index, span)`` assigns an entry to a pooling span.
+      ``set_pool_span_type(span, role)`` configures the entire span. Unset
+      roles use context pooling. Pass explicit IDs to retrieve outputs.
+    * Legacy ``decision_order=`` / ``decision_orders=``: each contiguous run
+      of the same nonzero role becomes one span in the submitted range.
+    * ``set_attn_scope(index, scope)`` assigns an attention scope to an entry.
     * ``decision_group=`` / ``decision_groups=``: for packed questions in a
       context without memory. Group 0 is shared state, positive IDs identify
       questions within the sequence.
@@ -1823,6 +1842,7 @@ class LlamaBatchExt:
         self._native = None
         self._finalizer = None
         self._entries: List[LlamaBatchEntry] = []
+        self._pool_span_types: Dict[int, int] = {}
         self._pos_buffer = (llama_cpp.llama_pos * 4)()
         self.submitted_indices: Tuple[int, ...] = ()
         self.output_indices: Tuple[int, ...] = ()
@@ -1943,6 +1963,71 @@ class LlamaBatchExt:
     def entries(self) -> Tuple[LlamaBatchEntry, ...]:
         """Return a tuple snapshot of entries; their embedding arrays remain shared."""
         return tuple(self._entries)
+
+    def _entry_index(self, index: int) -> int:
+        self._require_open()
+        index = self._integer(index, "index")
+        if not 0 <= index < len(self):
+            raise IndexError("Batch entry index out of range")
+        return index
+
+    def set_pool_span(self, index: int, span: int) -> None:
+        """Assign a logical entry to an explicit span; zero clears its assignment."""
+        index = self._entry_index(index)
+        span = self._integer(span, "span")
+        if not 0 <= span <= 2**31 - 1:
+            raise ValueError("span must be a nonnegative int32")
+        self._entries[index] = replace(self._entries[index], pool_span=span, decision_order=0)
+
+    def set_pool_span_type(self, span: int, span_type: int) -> None:
+        """Set the role of a positive span ID for subsequent renders until reset."""
+        self._require_open()
+        span = self._integer(span, "span")
+        if not 1 <= span <= 2**31 - 1:
+            raise ValueError("span must be a positive int32")
+        role = llama_cpp.llama_pool_span_type(self._integer(span_type, "span_type"))
+        if role:
+            self._pool_span_types[span] = role
+        else:
+            self._pool_span_types.pop(span, None)
+
+    def set_attn_scope(self, index: int, scope: int) -> None:
+        """Set a logical entry's attention scope. Zero is shared across scopes."""
+        index = self._entry_index(index)
+        scope = self._integer(scope, "scope")
+        if not 0 <= scope <= 2**31 - 1:
+            raise ValueError("scope must be a nonnegative int32")
+        self._entries[index] = replace(self._entries[index], decision_group=scope)
+
+    def _render_pool_spans(self, entries, start: int) -> None:
+        # Legacy callers supply roles rather than IDs. Reserve explicit IDs
+        # before allocating one ID per legacy run in this native submission.
+        reserved = {e.pool_span for e in entries} | self._pool_span_types.keys()
+        seen = set()
+        next_id = 1
+        idx = 0
+        for (span, order), run in groupby(entries, key=lambda e: (e.pool_span, e.decision_order)):
+            if order:
+                while next_id in reserved:
+                    next_id += 1
+                span = next_id
+                next_id += 1
+            if span:
+                if span in seen:
+                    raise ValueError(f"Pool span {span} must occupy one contiguous run")
+                seen.add(span)
+                role = order or self._pool_span_types.get(span)
+                if role:
+                    self._check(llama_cpp.llama_batch_ext_set_pool_span_type(self._native, span, role),
+                                "pool span type", start + idx)
+            sequence = entries[idx].seq_ids
+            for entry in run:
+                if span:
+                    if entry.seq_ids != sequence and set(entry.seq_ids) != set(sequence):
+                        raise ValueError(f"Pool span {span} must have the same sequence IDs throughout")
+                    self._check(llama_cpp.llama_batch_ext_set_pool_span(self._native, idx, span),
+                                "pool span", start + idx)
+                idx += 1
 
     def __len__(self) -> int:
         """Return the logical entry count, including embedding-only entries."""
@@ -2140,8 +2225,11 @@ class LlamaBatchExt:
         if count > self._capacity:
             raise ValueError("Batch range exceeds context.n_batch(); submit a smaller range")
         entries = self._entries[start:start + count]
-        if any(e.decision_group for e in entries) and self._context.get_memory():
-            raise ValueError("Nonzero decision_group requires a context without memory")
+        has_spans = any(e.pool_span or e.decision_order for e in entries)
+        if has_spans and count > self._context.n_ubatch():
+            raise ValueError("A range with pooling spans must fit in one n_ubatch")
+        if any(e.attn_scope for e in entries) and self._context.get_memory():
+            raise ValueError("Nonzero attention scope (decision_group) requires a context without memory")
         device_rows = sum(e.embd_row is not None for e in entries)
         if device_rows and device_rows != count:
             raise ValueError("Device rows cannot mix with token or embedding entries")
@@ -2198,10 +2286,11 @@ class LlamaBatchExt:
                 # Fresh native entries default to output=False.
                 if e.output:
                     self._check(llama_cpp.llama_batch_ext_set_output_logits(self._native, idx, True), "output", start + i)
-                if e.decision_order:
-                    self._check(llama_cpp.llama_batch_ext_set_decision_order(self._native, idx, e.decision_order), "decision order", start + i)
-                if e.decision_group:
-                    self._check(llama_cpp.llama_batch_ext_set_decision_group(self._native, idx, e.decision_group), "decision group", start + i)
+                if e.attn_scope:
+                    self._check(llama_cpp.llama_batch_ext_set_attn_scope(self._native, idx, e.attn_scope),
+                                "attention scope", start + i)
+            if has_spans:
+                self._render_pool_spans(entries, start)
         except BaseException:
             llama_cpp.llama_batch_ext_clear(self._native)
             raise
@@ -2220,6 +2309,7 @@ class LlamaBatchExt:
         self._require_open()
         llama_cpp.llama_batch_ext_clear(self._native)
         self._entries.clear()
+        self._pool_span_types.clear()
         self.submitted_indices = self.output_indices = ()
 
     clear = reset
@@ -2237,6 +2327,7 @@ class LlamaBatchExt:
                 finalizer()
         finally:
             self._entries.clear()
+            self._pool_span_types.clear()
             self.submitted_indices = self.output_indices = ()
             context = getattr(self, "_context", None)
             if context is not None:

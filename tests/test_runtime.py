@@ -549,6 +549,7 @@ def runtime_context(monkeypatch):
     )
     monkeypatch.setattr(internals.llama_cpp, "llama_free", Mock())
     monkeypatch.setattr(internals.llama_cpp, "llama_n_batch", lambda _: 3)
+    monkeypatch.setattr(internals.llama_cpp, "llama_n_ubatch", lambda _: 3)
     monkeypatch.setattr(internals.llama_cpp, "llama_get_causal_attn", lambda _: True)
     monkeypatch.setattr(internals.llama_cpp, "llama_get_memory", lambda _: None)
     monkeypatch.setattr(internals.llama_cpp, "llama_n_seq_max", lambda _: 2)
@@ -1024,20 +1025,21 @@ def test_packed_decision_groups_survive_range_render_and_retry(batch_runtime, mo
     assert [entry.decision_group for entry in r.batch.entries] == [0, 0, 1, 2]
 
     lib = internals.llama_cpp
-    orders = Mock(return_value=True)
+    roles, spans = Mock(return_value=True), Mock(return_value=True)
     groups = Mock(side_effect=[True, False])
-    monkeypatch.setattr(lib, "llama_batch_ext_set_decision_order", orders)
-    monkeypatch.setattr(lib, "llama_batch_ext_set_decision_group", groups)
-    with pytest.raises(RuntimeError, match="decision group at logical entry 3"):
+    monkeypatch.setattr(lib, "llama_batch_ext_set_pool_span_type", roles)
+    monkeypatch.setattr(lib, "llama_batch_ext_set_pool_span", spans)
+    monkeypatch.setattr(lib, "llama_batch_ext_set_attn_scope", groups)
+    with pytest.raises(RuntimeError, match="attention scope at logical entry 3"):
         r.context.encode(r.batch, start=1, count=3)
     assert not r.rows and not r.calls
     groups.reset_mock(side_effect=True)
     groups.return_value = True
-    orders.reset_mock()
     r.context.encode(r.batch, start=1, count=3)
     native = r.calls[0][2]
     assert [call.args for call in groups.call_args_list] == [(native, 1, 1), (native, 2, 2)]
-    assert [call.args for call in orders.call_args_list] == [(native, 0, 1), (native, 1, 2), (native, 2, 4)]
+    assert [call.args for call in spans.call_args_list] == [(native, 0, 1), (native, 1, 2), (native, 2, 3)]
+    assert [call.args for call in roles.call_args_list] == [(native, 1, 1), (native, 2, 2), (native, 3, 4)]
 
     monkeypatch.setattr(lib, "llama_get_memory", lambda _: 123)
     groups.reset_mock()
@@ -1047,6 +1049,59 @@ def test_packed_decision_groups_survive_range_render_and_retry(batch_runtime, mo
     groups.assert_not_called()
     assert len(r.calls) == 1
     assert r.context.decode(r.batch, start=1, count=1) == 0
+
+
+@pytest.mark.parametrize("failed_setter", ["set_pool_span", "set_pool_span_type"])
+def test_pool_span_ids_and_roles_survive_partial_render_and_retry(batch_runtime, monkeypatch, failed_setter):
+    r, lib = batch_runtime, internals.llama_cpp
+    spans, roles, scopes = (Mock(return_value=True) for _ in range(3))
+    for name, setter in (("set_pool_span", spans), ("set_pool_span_type", roles), ("set_attn_scope", scopes)):
+        monkeypatch.setattr(lib, "llama_batch_ext_" + name, setter)
+    r.batch.add_tokens([1, 2, 3, 4, 5], positions=range(5))
+    for i, span in enumerate((13, 7, 7, 41, 0)):
+        r.batch.set_pool_span(i, span)
+    option = lib.llama_pool_span_type.LLAMA_POOL_SPAN_TYPE_DECISION_OPTION
+    for span in (7, 13, 41):
+        r.batch.set_pool_span_type(span, option)
+    r.batch.set_attn_scope(2, 99)
+    with monkeypatch.context() as patch:
+        patch.setattr(lib, "llama_batch_ext_" + failed_setter, Mock(side_effect=[True, False]))
+        with pytest.raises(RuntimeError, match="pool span"):
+            r.context.decode(r.batch, start=1, count=3)
+    assert not r.calls and not r.rows and not r.batch.submitted_indices
+    for mock in (spans, roles, scopes):
+        mock.reset_mock()
+    assert r.context.decode(r.batch, start=1, count=3) == 0
+    native = r.calls[0][2]
+    assert [c.args for c in spans.call_args_list] == [(native, 0, 7), (native, 1, 7), (native, 2, 41)]
+    assert [c.args for c in roles.call_args_list] == [(native, 7, option), (native, 41, option)]
+    scopes.assert_called_once_with(native, 1, 99)
+
+    r.batch.reset()
+    r.batch.add_token(1, 0)
+    r.batch.set_pool_span(0, 7)
+    roles.reset_mock()
+    assert r.context.decode(r.batch) == 0
+    roles.assert_not_called()
+
+
+def test_pool_span_layout_and_microbatch_limits_apply_to_selected_range(batch_runtime, monkeypatch):
+    r, lib = batch_runtime, internals.llama_cpp
+    monkeypatch.setattr(lib, "llama_batch_ext_set_pool_span", Mock(return_value=True))
+    r.batch.add_tokens([1, 2], positions=[0, 1])
+    r.batch.add_token(3, 2, seq_ids=(1,))
+    for i in (0, 2):
+        r.batch.set_pool_span(i, 12)
+    with pytest.raises(ValueError, match="contiguous"):
+        r.batch.render()
+    r.batch.set_pool_span(1, 12)
+    with pytest.raises(ValueError, match="sequence IDs"):
+        r.batch.render()
+    monkeypatch.setattr(lib, "llama_n_ubatch", lambda _: 2)
+    with pytest.raises(ValueError, match="n_ubatch"):
+        r.batch.render()
+    assert r.context.decode(r.batch, count=2) == 0
+    assert r.context.decode(r.batch, start=2) == 0
 
 
 def test_batch_render_failure_clears_partial_rows_and_can_retry(batch_runtime, monkeypatch):
@@ -1077,11 +1132,11 @@ def test_batch_render_failure_clears_partial_rows_and_can_retry(batch_runtime, m
 @pytest.mark.parametrize("kind", ["token", "embedding", "paired", "device"])
 def test_extended_batch_keeps_input_embedding_and_hidden_state_separate(batch_runtime, kind, monkeypatch):
     r = batch_runtime
-    decision_order = Mock(return_value=True)
-    monkeypatch.setattr(internals.llama_cpp, "llama_batch_ext_set_decision_order", decision_order)
+    scope = Mock(return_value=True)
+    monkeypatch.setattr(internals.llama_cpp, "llama_batch_ext_set_attn_scope", scope)
     hidden = np.arange(6, dtype=np.float32).reshape(2, 3)
     embedding = np.arange(4, dtype=np.float32).reshape(2, 2)
-    options = dict(seq_ids=(0, 1), output=True, decision_order=4, state=hidden)
+    options = dict(seq_ids=(0, 1), output=True, state=hidden)
     row_position = (2, 3, 4, 0)
     if kind == "token":
         r.batch.add_token(1, 2, **options)
@@ -1091,6 +1146,7 @@ def test_extended_batch_keeps_input_embedding_and_hidden_state_separate(batch_ru
         r.batch.add_embd_row(7, row_position, **options)
     else:
         r.batch.add_token_embedding(1, embedding, 2, **options)
+    r.batch.set_attn_scope(0, 4)
     hidden[:] = -1
     embedding[:] = -1
     assert r.context.decode(r.batch) == 0
@@ -1104,7 +1160,7 @@ def test_extended_batch_keeps_input_embedding_and_hidden_state_separate(batch_ru
     assert r.rows[0]["position"] == (row_position if kind in ("embedding", "device") else (2,))
     assert r.rows[0]["seq_ids"] == [0, 1]
     assert r.batch.output_indices == (0,)
-    decision_order.assert_called_once_with(r.calls[0][2], 0, 4)
+    scope.assert_called_once_with(r.calls[0][2], 0, 4)
     if kind == "paired":
         r.batch.add_token(2, 3)
         with pytest.raises(ValueError, match="Paired"):
