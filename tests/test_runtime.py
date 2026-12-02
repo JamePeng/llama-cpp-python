@@ -3,6 +3,7 @@ import sys
 import ctypes
 import json
 import multiprocessing
+import pickle
 import threading
 import gc
 import weakref
@@ -199,6 +200,31 @@ def test_model_shards_survive_constructor_settings_roundtrip():
     assert state["model_shards"] == (MODEL, MODEL)
     with closing(llama_cpp.Llama(**state)) as restored:
         assert restored.model_shards == (MODEL, MODEL)
+
+
+def test_constructor_preserves_zero_seed():
+    with closing(llama_cpp.Llama(MODEL, vocab_only=True, n_ctx=64, seed=0, verbose=False)) as model:
+        assert model.__getstate__()["seed"] == 0
+
+
+def test_pickle_preserves_embeddings_and_n_keep():
+    with closing(llama_cpp.Llama(MODEL, vocab_only=True, n_ctx=64, embeddings=True,
+                                 n_keep=17, verbose=False)) as model:
+        payload = pickle.dumps(model)
+    with closing(pickle.loads(payload)) as restored:
+        assert restored.context_params.embeddings
+        assert restored.n_keep == 17
+
+
+@pytest.mark.parametrize("settings, expected", [
+    ({"embedding": True}, True),
+    ({"embedding": True, "embeddings": False}, False),
+])
+def test_restore_legacy_embedding_setting(settings, expected):
+    with closing(object.__new__(llama_cpp.Llama)) as model:
+        model.__setstate__(dict(model_path=MODEL, vocab_only=True, n_ctx=64, verbose=False, **settings))
+        assert model.context_params.embeddings == expected
+        assert model.n_keep == 256
 
 
 def test_model_suppress_tokens_copies_native_storage(monkeypatch):

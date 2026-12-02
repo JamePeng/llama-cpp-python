@@ -597,7 +597,7 @@ class Llama:
         self.n_threads_batch = n_threads_batch or multiprocessing.cpu_count()
 
         # Used by the sampler
-        self._seed = seed or llama_cpp_lib.LLAMA_DEFAULT_SEED
+        self._seed = seed if seed is not None else llama_cpp_lib.LLAMA_DEFAULT_SEED
 
         # Context Params
         self.context_params = llama_cpp_lib.llama_context_default_params()
@@ -4664,6 +4664,7 @@ prompt: The prompt to generate text from.
             # Context Params
             seed=self._seed,
             n_ctx=self.context_params.n_ctx,
+            n_keep=self.n_keep,
             n_batch=self.context_params.n_batch,
             n_ubatch=self.context_params.n_ubatch,
             n_seq_max=self.context_params.n_seq_max,
@@ -4687,7 +4688,7 @@ prompt: The prompt to generate text from.
             yarn_beta_slow=self.context_params.yarn_beta_slow,
             yarn_orig_ctx=self.context_params.yarn_orig_ctx,
             logits_all=self._logits_all,
-            embedding=self.context_params.embeddings,
+            embeddings=self.context_params.embeddings,
             offload_kqv=self.context_params.offload_kqv,
             op_offload=self.context_params.op_offload,
             swa_full=self.context_params.swa_full,
@@ -4712,6 +4713,10 @@ prompt: The prompt to generate text from.
         )
 
     def __setstate__(self, state):
+        if "embedding" in state:
+            state = state.copy()
+            legacy_embeddings = state.pop("embedding")
+            state.setdefault("embeddings", legacy_embeddings)
         self.__init__(**state)
 
     def _state_compatibility(self) -> Dict[str, Any]:
