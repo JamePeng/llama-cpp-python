@@ -3,7 +3,7 @@ title: Llama Embedding
 module_name: llama_cpp.llama_embedding
 source_file: llama_cpp/llama_embedding.py
 class_name: LlamaEmbedding
-last_updated: 2026-11-06
+last_updated: 2026-12-03
 version_target: "latest"
 ---
 
@@ -197,6 +197,9 @@ for a complete example and task-prefix conventions.
 custom consumers. With an open model and handler, use either
 `handler.tokenize(model, prompt, media)` or `handler.tokenize_parts(model, parts)`
 as a context manager. Both accept `add_special=True` and `parse_special=True`.
+For raw video features, pass `allow_video=True` to either handler method.
+To use frames only for that request, also pass `video_no_soundtrack=True`.
+See the [MTMD tokenization example](LlamaMultimodal.md#tokenize-and-encode).
 Call `request.encode()` inside that scope; the request cannot be encoded after
 the scope exits.
 

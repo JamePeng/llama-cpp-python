@@ -2,7 +2,7 @@
 title: Llama Multimodal
 module_name: llama_cpp.llama_multimodal
 source_file: llama_cpp/llama_multimodal.py
-last_updated: 2026-11-30
+last_updated: 2026-12-03
 version_target: "latest"
 ---
 
@@ -51,7 +51,7 @@ cannot add a modality that the model does not implement.
 | `batch_max_tokens` | MTMD batch token budget. |
 | `video_fps_target` | Requested frame rate; a model's recommended rate can take precedence. |
 | `video_timestamp_interval_ms` | Timestamp interval; nonpositive disables interval timestamps. Model-specific video layouts may still emit their own timestamps. |
-| `video_no_soundtrack` | Suppress video audio where supported. |
+| `video_no_soundtrack` | Handler default for video audio. Set to `True` to decode frames only. |
 | `video_ffmpeg_bin_dir` | Directory containing ffmpeg and ffprobe; otherwise use PATH. |
 | `video_decoder` | Application-defined decoder table; see [custom video decoders](#custom-video-decoders). |
 
@@ -73,8 +73,8 @@ concurrent generation and close a manually created handler before its model.
 
 | Method | Use |
 | --- | --- |
-| `tokenize(model, prompt, media=...)` | Encode a prompt containing one runtime media marker per image/audio payload. Media must be encoded file bytes. |
-| `tokenize_parts(model, parts)` | Supply ordered text strings and image/audio file bytes without writing media markers. |
+| `tokenize(model, prompt, media=...)` | Supply a prompt with one runtime media marker per encoded media file, including one marker per video when enabled. |
+| `tokenize_parts(model, parts)` | Supply ordered text strings and encoded media bytes. MTMD inserts the media at each part's position. |
 | `request.encode()` / `handler.encode(request)` | Encode the live request and return a tuple of owned `MTMDEncodedChunk` results. |
 | `from_pretrained(repo_id, filename, **kwargs)` | Download the projector and construct the handler; load the backbone separately. |
 | `close()` / context exit | Release dependent native resources and the projector; repeated close is safe. |
@@ -83,6 +83,16 @@ Both tokenization methods are context managers and default to `add_special=True`
 and `parse_special=True`. Call `encode` inside the request scope. Use
 `tokenize_parts` for custom feature consumers when the model's runtime media
 marker is not yet known; a model-bound handler exposes it as `handler.media_marker`.
+
+Both methods accept images and audio by default. For video, pass
+`allow_video=True` on that call. The handler needs a video-capable projector
+and an available decoder. MTMD expands the encoded video into the frames,
+timing information and optional audio supported by the model.
+
+The request keyword `video_no_soundtrack` inherits the handler configuration
+when omitted or set to `None`. Pass `True` for frames only, or `False` to
+include the soundtrack when the model and decoder support it. Video input
+still requires `allow_video=True` with either soundtrack setting.
 
 This example requires matching vision backbone/mmproj files and an image:
 
@@ -121,8 +131,17 @@ its own sequence position. Results remain usable after the request and handler
 close, but the request itself cannot be encoded after its scope exits.
 
 Requests hold the handler lock until their scope exits. Close the handler
-after leaving that scope and returning from any decoder callbacks. Base
-tokenization accepts images and audio. Chat handlers also expand video.
+after leaving that scope and returning from any decoder callbacks.
+For a frames-only feature request with an open handler and model:
+
+```python
+clip = Path("/path/to/clip.mp4").read_bytes()
+with handler.tokenize_parts(
+    llm, ["Describe the motion: ", clip], allow_video=True, video_no_soundtrack=True,
+) as request:
+    chunks = request.encode()
+```
+
 For pooled vectors, use [the embedding API](LlamaEmbedding.md#shared-mtmd-encoding-interfaces).
 
 ## MTMDChatHandler and model-specific handlers

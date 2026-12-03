@@ -433,21 +433,30 @@ class MTMDBaseHandler:
         self.close()
 
     def tokenize_parts(self, model: llama_core.Llama, parts: Sequence[Union[str, bytes]],
-                       *, add_special: bool = True, parse_special: bool = True):
+                       *, add_special: bool = True, parse_special: bool = True,
+                       allow_video: bool = False, video_no_soundtrack: Optional[bool] = None):
         """Tokenize ordered str/bytes parts without manually inserting media markers."""
         return self.tokenize(model, None, parts=parts, add_special=add_special,
-                             parse_special=parse_special)
+                             parse_special=parse_special, allow_video=allow_video,
+                             video_no_soundtrack=video_no_soundtrack)
 
     @contextmanager
     def tokenize(self, model: llama_core.Llama, prompt: Optional[str],
                  media: Sequence[bytes] = (), *, parts: Optional[Sequence[Union[str, bytes]]] = None,
-                 add_special: bool = True, parse_special: bool = True):
+                 add_special: bool = True, parse_special: bool = True,
+                 allow_video: bool = False, video_no_soundtrack: Optional[bool] = None):
         """Yield scoped chunks from text/ordered media bytes, or explicit str/bytes parts.
 
         Text prompts need one native media marker per payload. Special-token flags
-        apply to text; video bytes require the existing chat video pipeline.
+        apply to text. Set allow_video to accept encoded video on a compatible
+        projector. video_no_soundtrack overrides the handler's soundtrack
+        setting for this request only. None inherits the handler setting.
         The model and handler must stay open and must not be used concurrently.
         """
+        if not isinstance(allow_video, bool):
+            raise TypeError("allow_video must be bool")
+        if video_no_soundtrack is not None and not isinstance(video_no_soundtrack, bool):
+            raise TypeError("video_no_soundtrack must be bool or None")
         with self._mtmd_lock:
             self._init_mtmd_context(model)
             if parts is not None and (prompt is not None or media):
@@ -459,14 +468,21 @@ class MTMDBaseHandler:
                     native = self._mtmd_cpp
 
                     def bitmap(payload):
-                        """Decode an image or audio payload and register its native resources for cleanup."""
-                        image, video = self._create_bitmap_from_bytes(payload)
+                        """Keep decoded bitmaps and their lazy video readers alive during tokenization."""
+                        if video_no_soundtrack is None:
+                            image, video = self._create_bitmap_from_bytes(payload)
+                        else:
+                            image, video = self._create_bitmap_from_bytes(payload, video_no_soundtrack)
                         if video:
                             cleanup.callback(native.mtmd_helper_video_free, video)
                         if image:
                             cleanup.callback(native.mtmd_bitmap_free, image)
                         if video:
-                            raise ValueError("Video bytes require frame/timestamp processing")
+                            if not allow_video:
+                                raise ValueError("Video bytes require allow_video=True")
+                            if not self.is_support_video:
+                                raise ValueError("MTMD handler does not support video input")
+                            return image
                         is_audio = native.mtmd_bitmap_is_audio(image)
                         if is_audio and not self.is_support_audio:
                             raise ValueError("MTMD projector does not support audio input")
@@ -593,7 +609,7 @@ class MTMDBaseHandler:
                 flush()
             return tuple(result[i] for i in range(len(chunks)))
 
-    def _create_bitmap_from_bytes(self, media_bytes: bytes):
+    def _create_bitmap_from_bytes(self, media_bytes: bytes, video_no_soundtrack: Optional[bool] = None):
         """
         Constructs an mtmd_bitmap structure from a raw byte buffer containing media data.
 
@@ -621,12 +637,16 @@ class MTMDBaseHandler:
 
         buf = (ctypes.c_uint8 * len(media_bytes)).from_buffer_copy(media_bytes)
 
+        options = self._mtmd_helper_init_opt
+        if video_no_soundtrack is not None:
+            options = type(options).from_buffer_copy(options)
+            options.video_params.no_soundtrack = video_no_soundtrack
         wrapper = self._mtmd_cpp.mtmd_helper_bitmap_init_from_buf(
             self.mtmd_ctx,
             buf,
             len(media_bytes),
             False,
-            self._mtmd_helper_init_opt,
+            options,
         )
 
         if not wrapper.bitmap:

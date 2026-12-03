@@ -1051,6 +1051,57 @@ def test_mtmd_chat_handler_video_options(tmp_path, make_handler, handler_name, n
         make_handler(handler_name, video_no_soundtrack="false")
 
 
+@pytest.mark.parametrize("use_parts", [False, True])
+def test_mtmd_tokenize_video_policy_and_cleanup(make_handler, mtmd, monkeypatch, use_parts):
+    handler = make_handler("MTMDBaseHandler", video_no_soundtrack=True)
+    monkeypatch.setattr(handler, "_init_mtmd_context", Mock())
+    monkeypatch.setattr(handler, "mtmd_ctx", 1)
+    monkeypatch.setattr(handler, "is_support_video", True)
+    seen, freed = [], []
+
+    def load(ctx, buf, size, placeholder, options):
+        seen.append(options.video_params.no_soundtrack)
+        return SimpleNamespace(bitmap=2, video_ctx=3)
+
+    monkeypatch.setattr(mtmd, "mtmd_helper_bitmap_init_from_buf", load)
+    monkeypatch.setattr(mtmd, "mtmd_input_chunks_init", lambda: 4)
+    monkeypatch.setattr(mtmd, "mtmd_input_chunks_free", freed.append)
+    monkeypatch.setattr(mtmd, "mtmd_bitmap_free", freed.append)
+    monkeypatch.setattr(mtmd, "mtmd_helper_video_free", freed.append)
+    monkeypatch.setattr(mtmd, "mtmd_helper_get_n_tokens", lambda chunks: 5)
+    monkeypatch.setattr(mtmd, "mtmd_helper_get_n_pos", lambda chunks: 5)
+    tokenize = Mock(return_value=0)
+    monkeypatch.setattr(mtmd, "mtmd_tokenize_from_parts" if use_parts else "mtmd_tokenize", tokenize)
+
+    def request(**kwargs):
+        if use_parts:
+            return handler.tokenize_parts(object(), ["clip", b"video"], **kwargs)
+        return handler.tokenize(object(), "clip<marker>", [b"video"], **kwargs)
+
+    for policy in ({}, {"video_no_soundtrack": False}):
+        with pytest.raises(ValueError, match="allow_video=True"), request(**policy):
+            pass
+        assert freed == [2, 3]
+        freed.clear()
+    tokenize.assert_not_called()
+
+    for policy, expected in (({}, True), ({"video_no_soundtrack": False}, False), ({}, True)):
+        with request(allow_video=True, **policy) as chunks:
+            assert chunks.n_tokens == 5 and seen[-1] is expected and not freed
+        assert freed == [4, 2, 3]
+        freed.clear()
+
+    tokenize.return_value = 1
+    with pytest.raises(ValueError, match="tokenization failed"), request(allow_video=True):
+        pass
+    assert freed == [4, 2, 3]
+    freed.clear()
+    monkeypatch.setattr(handler, "is_support_video", False)
+    with pytest.raises(ValueError, match="does not support video"), request(allow_video=True):
+        pass
+    assert freed == [2, 3]
+
+
 @pytest.mark.parametrize("handler_name", ["MTMDBaseHandler", "MTMDChatHandler"])
 @pytest.mark.parametrize("via_options", [False, True])
 def test_mtmd_video_decoder_ownership_and_close(make_handler, mtmd, monkeypatch, handler_name, via_options):
