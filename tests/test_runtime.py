@@ -1266,6 +1266,9 @@ def test_context_decode_status_and_checkpoint_invalidation(batch_runtime, monkey
     else:
         native_decode = Mock(side_effect=lambda *_: r.state.status)
         monkeypatch.setattr(lib, "llama_decode", native_decode)
+        oversized = SimpleNamespace(batch=SimpleNamespace(n_tokens=r.context.n_batch() + 1))
+        with pytest.raises(ValueError, match="n_batch"):
+            r.context.decode(oversized)
         decode = partial(r.context.decode, SimpleNamespace(batch=SimpleNamespace(n_tokens=3)))
         monkeypatch.setattr(lib, "llama_n_ubatch", lambda _: 2)
         with monkeypatch.context() as patch:

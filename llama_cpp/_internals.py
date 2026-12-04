@@ -1069,7 +1069,8 @@ class LlamaContext:
         is preserved so the caller can retry without editing native counters.
 
         Raises:
-            ValueError: If a non-causal submission exceeds the physical microbatch size.
+            ValueError: If the submission exceeds n_batch, or a non-causal
+                submission exceeds n_ubatch.
             LlamaDecodeAbort: If the native abort callback interrupts decoding.
                 Already processed micro-batches may remain in context memory.
             RuntimeError: If a fatal, non-recoverable error occurs during decoding.
@@ -1081,6 +1082,10 @@ class LlamaContext:
             native = batch.render(self, start=start, count=count)
         elif start != 0 or count is not None:
             raise ValueError("Range submission requires LlamaBatchExt")
+        elif batch.batch.n_tokens > self.n_batch():
+            # Extended ranges already check this in render(). Older DLLs assert
+            # on oversized legacy batches before they can return an error.
+            raise ValueError("Batch exceeds context.n_batch(); submit a smaller batch")
         if not self.get_causal_attn():
             n_tokens = len(batch.submitted_indices) if extended else batch.batch.n_tokens
             n_ubatch = self.n_ubatch()

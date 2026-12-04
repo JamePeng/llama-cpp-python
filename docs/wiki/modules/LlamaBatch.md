@@ -201,6 +201,9 @@ llama.cpp performs physical micro-batching within each submitted range using
 `n_ubatch`. For non-causal decode, the selected range must fit within
 `context.n_ubatch()`. An oversized range raises `ValueError` before inference,
 even if it fits within `n_batch`. Causal decode can span multiple microbatches.
+The same decode limits apply to `LlamaBatch`. The Python context checks both
+limits before calling the DLL. At the C API level, llama.cpp 1.1.1 returns
+`-1` for these oversized decode submissions.
 Encoder and non-causal embedding inputs can require a complete
 sequence in one physical batch, so arbitrary splitting is not valid for every
 model. `decode()` returns `0` on success or `1` when no KV slot is available;

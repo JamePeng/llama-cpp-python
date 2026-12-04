@@ -754,6 +754,7 @@ def test_owned_logits_bypass_backend_sampled_token_and_pointer():
 @pytest.fixture
 def tracked_cache(monkeypatch):
     monkeypatch.setattr(lib, "llama_get_causal_attn", lambda _: True)
+    monkeypatch.setattr(lib, "llama_n_batch", lambda _: 8)
     native = {}
     for name in (
         "get_memory", "memory_clear", "memory_seq_rm", "memory_seq_cp",
@@ -847,7 +848,7 @@ def test_checkpoint_invalidation_respects_failure_contract(tracked_cache, operat
     name, call = {
         "remove": ("memory_seq_rm", lambda: context.memory_seq_rm(0, 5, -1)),
         "restore": ("state_seq_set_data", lambda: context.set_state_seq_data(None, 0, 0)),
-        "decode": ("decode", lambda: context.decode(SimpleNamespace(batch=object()))),
+        "decode": ("decode", lambda: context.decode(SimpleNamespace(batch=lib.llama_batch(n_tokens=1)))),
     }[operation]
     if isinstance(result, Exception):
         native[name].side_effect = result

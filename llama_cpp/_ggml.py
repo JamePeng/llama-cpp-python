@@ -87,6 +87,7 @@ GGML_MAX_PARAMS     =  2048
 GGML_MAX_SRC        =  10
 GGML_MAX_N_THREADS  =  512
 GGML_MAX_OP_PARAMS  =  64
+GGML_INTERNAL_OP_PARAMS = 8  # Starting int32 index in op_params for a ggml internal op.
 
 GGML_MAX_NAME = 64
 
