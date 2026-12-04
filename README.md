@@ -2432,6 +2432,30 @@ run_inference(
 # )
 ```
 
+### Send a video with its soundtrack
+
+Gemma4 reads a `video` part as sampled frames. On E2B and E4B with an audio-capable
+projector, extract the first audio track from the same clip and pass it immediately
+after the video. The `run_inference` helper above sends both parts and the question
+in one user message. For a clip without an audio track, use the video-only example D.
+
+```python
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+video = "/path/to/clip.mp4"
+with TemporaryDirectory() as tmp:
+    soundtrack = str(Path(tmp) / "soundtrack.wav")
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-v", "error", "-i", video, "-map", "0:a:0",
+        "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", soundtrack,
+    ], check=True)
+    run_inference(
+        media_paths=[video, soundtrack],
+        text_prompt="Describe what is visible and transcribe what is said.",
+    )
+```
 
 ---
 
