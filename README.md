@@ -1103,7 +1103,7 @@ source based on the model and workload:
 
 | Mode | `SpeculativeType` | Draft source | MTMD chat support |
 |---|---|---|---|
-| MTP | `DRAFT_MTP` | Target NextN/MTP heads or a compatible external MTP GGUF | Image chat validated with Qwen3.5-9B-MTP |
+| MTP | `DRAFT_MTP` | Target NextN/MTP heads or a compatible external MTP GGUF | Image chat validated with Qwen3.5-9B-MTP and [Qwen4-35B-A3B](examples/vision_qwen4/README.md) |
 | DFlash family | `DRAFT_DFLASH` | Native loader selects the external DFlash, DFlash2, DSpark, or LiliCorr head | MTMD target-layer capture |
 | DFlash2 / LiliCorr | `DRAFT_DFLASH2` / `DRAFT_LILICORR` | Explicit selector/scorer head selection; must match the loaded sidecar | MTMD target-layer capture |
 | DSpark | `DRAFT_DSPARK` | External DFlash-family GGUF with Markov/confidence heads | Image chat validated with Inkling 2 Mini |
@@ -1138,10 +1138,10 @@ For a runnable selector-based workflow, see
 **Available since:** `0.3.48`
 
 The built-in and external MTP paths have been tested with the Qwen3.5,
-Qwen3.6, and Qwen3.8 model families. External MTP has also been tested with a
-`gemma4` target paired with a compatible `gemma4-assistant` GGUF. Other model
-families may work when their GGUF tensors are compatible, but they have not yet
-been validated.
+Qwen3.6, and Qwen3.8 model families. External MTP has also been tested with
+Qwen4-35B-A3B image chat and with a `gemma4` target paired with a compatible
+`gemma4-assistant` GGUF. Other model families may work when their GGUF tensors
+are compatible, but they have not yet been validated.
 
 #### Built-in MTP
 
@@ -1541,7 +1541,13 @@ Below are the supported multi-modal models and their respective chat handlers (P
 | [qwen3.5](https://huggingface.co/unsloth/Qwen3.5-27B-GGUF) | `Qwen35ChatHandler` | `qwen3.5` |
 | [qwen3.6](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF) | `Qwen35ChatHandler` | `qwen3.6` |
 | [qwen3.8](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF) | `GenericMTMDChatHandler` | `qwen3.8` |
+| [Qwen4-35B-A3B](examples/vision_qwen4/README.md) | `GenericMTMDChatHandler` | `None` (embedded template) |
 | [step3-vl](https://huggingface.co/JamePeng2023/Step3-VL-10B-GGUF) | `Step3VLChatHandler` | `step3-vl` |
+
+For Qwen4-35B-A3B image chat, pass the split n-gram embedding table (PLE) in
+`model_shards` and the vision projector in `mmproj_path`. The
+[Qwen4 vision example](examples/vision_qwen4/README.md) includes a runnable
+image prompt, optional external MTP, and measured RTX 5090 settings.
 
 For Inkling 2 Mini image chat, load the target GGUF with its matching vision
 projector and leave `chat_format` unset to use the embedded template. For a
