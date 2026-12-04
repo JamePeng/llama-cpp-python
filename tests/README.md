@@ -44,6 +44,7 @@ offload; the default is `0`. Tokenizer tests use the vocabulary-only GGUF in
 | `test_speculation.py` | MTP/DFlash verification, rollback, interrupted continuation and score callbacks |
 | `test_runtime.py` | Critical ABI layouts, batch behavior, resource lifetimes, sampling, KV state and embeddings |
 | `test_media.py` | Vision/audio handling, MTP image requests and partial-decode recovery |
+| `test_decision.py` | SystemOne schemas, scoring, media and optional parity against the native llama.cpp server |
 | `test_formats.py` | Chat formatting and grammar constraints |
 | `test_rpc.py` | RPC backend, endpoint validation and device ownership |
 

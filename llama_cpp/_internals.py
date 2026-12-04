@@ -542,6 +542,18 @@ class LlamaModel:
 
     # Extra
 
+    def metadata_value(self, key: str) -> Optional[str]:
+        """Read one GGUF metadata value without enumerating the model's keys."""
+        encoded = key.encode("utf-8")
+        buf = ctypes.create_string_buffer(128)
+        size = llama_cpp.llama_model_meta_val_str(self.model, encoded, buf, len(buf))
+        if size < 0:
+            return None
+        if size >= len(buf):
+            buf = ctypes.create_string_buffer(size + 1)
+            llama_cpp.llama_model_meta_val_str(self.model, encoded, buf, len(buf))
+        return buf.value.decode("utf-8")
+
     def metadata(self) -> Dict[str, str]:
         metadata: Dict[str, str] = {}
         # Pre-allocate a 16KB buffer. This is large enough to handle almost all

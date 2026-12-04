@@ -35,6 +35,37 @@ class CreateEmbeddingResponse(TypedDict):
     usage: EmbeddingUsage
 
 
+class DecisionChoice(TypedDict):
+    type: Literal["choice"]
+    choice: str
+    probabilities: Dict[str, float]
+    confidence: float
+
+
+class DecisionScore(TypedDict):
+    type: Literal["score"]
+    score: float
+    probabilities: Dict[str, float]
+    legend: Dict[str, Any]
+    confidence: float
+
+
+class DecisionNoul(TypedDict):
+    type: Literal["noul"]
+    noul: float
+
+
+class DecisionUsage(TypedDict):
+    input_tokens: int
+    output_tokens: Literal[0]
+
+
+class CreateDecisionResponse(TypedDict):
+    model: str
+    answers: Dict[str, Union[DecisionChoice, DecisionScore, DecisionNoul]]
+    usage: DecisionUsage
+
+
 class CompletionLogprobs(TypedDict):
     text_offset: List[int]
     token_logprobs: List[Optional[float]]

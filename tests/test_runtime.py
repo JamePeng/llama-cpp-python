@@ -154,6 +154,23 @@ def test_moe_cache_cpu_share_validation_and_restore(monkeypatch):
                 assert restored.context_params.moe_cache_size == 1024
 
 
+@pytest.mark.parametrize("failing_query", ["model_desc", "model_size"])
+def test_normal_model_metadata_fallback_after_context_creation(monkeypatch, failing_query):
+    read_metadata = internals.LlamaModel.metadata
+    context_ready = []
+    with closing(object.__new__(llama_cpp.Llama)) as llama:
+        def read(model):
+            context_ready.append(getattr(llama, "_ctx", None) is not None)
+            return read_metadata(model)
+
+        monkeypatch.setattr(internals.LlamaModel, "metadata", read)
+        monkeypatch.setattr(internals.LlamaModel, failing_query, Mock(side_effect=ValueError("unavailable")))
+        llama.__init__(MODEL, vocab_only=True, n_ctx=64, n_gpu_layers=0, verbose=False)
+        assert context_ready == [True]
+        assert llama.decision_type is None and llama.metadata == {}
+        assert llama.tokenize(b"hello")
+
+
 def test_native_logger_keeps_errors_at_error_verbosity(monkeypatch, capsys):
     from llama_cpp import _logger
 

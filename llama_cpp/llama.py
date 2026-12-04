@@ -44,6 +44,7 @@ from .llama_cache import (
     HybridCheckpointCache, # type: ignore
 )
 from .llama_tokenizer import BaseLlamaTokenizer, LlamaTokenizer
+from .llama_decision import DecisionOperation, resolve_decision_model
 import llama_cpp.llama_cpp as llama_cpp_lib
 import llama_cpp.llama_chat_format as llama_chat_format
 import llama_cpp.llama_multimodal as llama_multimodal
@@ -802,6 +803,21 @@ class Llama:
             self.context_params.n_batch = self.n_batch
             self.context_params.n_ubatch = min(self.n_batch, n_ubatch)
 
+        # Decision heads can require a different output layout at context creation.
+        self._decision_model = resolve_decision_model(self._model.metadata_value)
+        self.decision_type = self._decision_model.type if self._decision_model else None
+        self._decision_adapter = None
+        if self._decision_model is not None:
+            self._decision_lock = threading.Lock()
+            speculative_enabled = (
+                speculative.enabled() if isinstance(speculative, SpecConfig) else speculative is not None
+            )
+            if draft_model is not None or speculative_enabled:
+                self._require_model_operation("speculative")
+            if self._logits_all:
+                self._require_model_operation("logits")
+            self._decision_model.configure_context(self)
+
         # n_ctx=0 resolves n_batch only after model metadata is available, so
         # derive the speculative output limits again at this point.
         if isinstance(speculative, SpecConfig) and speculative.enabled():
@@ -932,12 +948,12 @@ class Llama:
         self.input_ids: npt.NDArray[np.intc] = np.ndarray((self._n_ctx,), dtype=np.intc)
         self.scores: npt.NDArray[np.single] = np.ndarray((self._n_ctx if self._logits_all else 1, self._n_vocab), dtype=np.single)
 
+        self.model_desc = ""
+        self.model_size = 0
         try:
             self.metadata = self._model.metadata()
             self.model_desc = self._model.model_desc()
-            # The total size of all the tensors in the model in bytes
             self.model_size = self._model.model_size()
-
         except Exception as e:
             self.metadata = {}
             if self.verbose:
@@ -1076,6 +1092,12 @@ class Llama:
 
     def close(self) -> None:
         """Explicitly free the model from memory."""
+        decision_lock = getattr(self, "_decision_lock", None)
+        if decision_lock is not None:
+            with decision_lock:
+                # Finish an in-flight decision before releasing its native buffers.
+                self.metadata = None
+                self._decision_adapter = None
         resources = []
         for name in ("_sampling_ctx", "speculative", "_candidates",
                      "_hybrid_cache_mgr", "chat_handler", "_stack"):
@@ -1675,6 +1697,8 @@ class Llama:
                 "Llama.eval: speculative verification batch exceeds n_batch "
                 f"({n_eval} > {self.n_batch}); reduce the speculative draft length"
             )
+        if copy_logits or self._logits_all:
+            self._require_model_operation("logits")
 
         # Validate token ids before any context shifting, batch construction, or
         # native llama_decode call. Invalid ids may otherwise reach the C/C++ backend
@@ -2157,6 +2181,7 @@ class Llama:
         KeyboardInterrupt during the generation loop cancels the request and
         clears partial state. Completion APIs report finish_reason="abort".
         """
+        self._require_model_operation("generation")
         original_tokens = list(tokens)
         if (
             self.is_hybrid and self.speculative is not None
@@ -3099,6 +3124,41 @@ class Llama:
                     seq_id=0
                 )
 
+    def _require_model_operation(self, operation: DecisionOperation) -> None:
+        decision_model = getattr(self, "_decision_model", None)
+        if decision_model is not None:
+            decision_model.require_operation(operation)
+
+    def create_decision(
+        self,
+        state: Any,
+        questions: Dict[str, Any],
+        *,
+        model: Optional[str] = None,
+        files: Optional[List[str]] = None,
+        images: Optional[List[str]] = None,
+        audio: Optional[List[str]] = None,
+    ) -> CreateDecisionResponse:
+        """Answer SystemOne choice, score and noul questions in one request.
+
+        The GGUF decision type selects the scoring head and its named
+        ``systemone`` template. Pass media as base64 data URLs in ``files``,
+        ``images``, or ``audio``, or as media parts in state messages.
+        Media inference requires a compatible projector. The response contains ``answers``
+        keyed by question ID and prompt token usage across evaluated variants.
+        Concurrent decision requests on the same model run serially.
+        """
+        if self._decision_model is None:
+            raise NotImplementedError("This GGUF has no decision model metadata")
+        with self._decision_lock:
+            if getattr(self, "metadata", {}) is None:
+                raise RuntimeError("Llama model is closed")
+            if self._decision_adapter is None:
+                self._decision_adapter = self._decision_model.create_adapter(self)
+            return self._decision_adapter.predict(
+                state, questions, model or self.model_path, files=files, images=images, audio=audio,
+            )
+
     def create_embedding(
         self,
         input: Union[str, List[str]],
@@ -3178,6 +3238,7 @@ class Llama:
             or scalar/vector scores for pooling type RANK. RANK scores are not
             normalized. Token counts reflect inputs after truncation.
         """
+        self._require_model_operation("embedding")
         if self.context_params.embeddings is False:
             raise RuntimeError(
                 "Llama model must be created with embeddings=True to call this method"
@@ -3408,6 +3469,7 @@ class Llama:
     ) -> Union[
         Iterator[CreateCompletionResponse], Iterator[CreateCompletionStreamResponse]
     ]:
+        self._require_model_operation("generation")
         assert suffix is None or suffix.__class__ is str
         # Each time a new request is initiated, the previous abort state must be cleared.
         native_abort_flag = getattr(self, "_native_abort_flag", None)
@@ -4544,6 +4606,7 @@ prompt: The prompt to generate text from.
         Returns:
             Generated chat completion or a stream of chat completion chunks.
         """
+        self._require_model_operation("generation")
         if presence_penalty is not None and present_penalty == 0.0:
             present_penalty = presence_penalty
 
