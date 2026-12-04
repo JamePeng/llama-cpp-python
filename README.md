@@ -774,6 +774,8 @@ The same `Llama` instance also supports:
 - OpenAI-compatible tool calling through `tools` and `tool_choice`
 - typed OpenAI v1 responses with `create_chat_completion_openai_v1()`
 - embeddings and reranking through `LlamaEmbedding`
+- typed decisions with `create_decision()` on compatible GGUFs.
+  See the [text, image and audio examples](examples/decision_examples/README.md).
 - speculative decoding through `SpecConfig`
 - multimodal GGUF models through `mmproj_path`
 

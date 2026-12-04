@@ -13,6 +13,13 @@ video. Choose a handler supported by the model, pass it as `chat_handler`, and
 submit media through `create_chat_completion`. Native libraries must match the
 checked-out vendor API.
 
+For a GGUF with decision type `cloudflare-clef-omni`, load the matching projector
+with `Llama(model_path=..., mmproj_path=...)` and call
+`create_decision(state, questions, images=[image_url], audio=[audio_url])`.
+Supply base64 data URLs. Clef Omni scores all questions in one pass, with images
+before audio and the input order preserved within each kind. The full prompt
+including projected media must fit in `n_ubatch`. Video files are unsupported.
+
 ## MTMDBaseHandler
 
 `MTMDBaseHandler` is the shared projector/media layer behind the chat, embedding
