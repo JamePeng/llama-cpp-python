@@ -428,8 +428,7 @@ class LlamaModel:
                     f'Failed to tokenize: text="{text}" n_tokens={n_tokens}'
                 )
 
-        # return a buffer of n_tokens size.
-        return list(tokens[:n_tokens])
+        return tokens[:n_tokens]  # Slicing a ctypes array already returns a list.
 
     def token_to_piece(self, token: int, special: bool = False) -> bytes:
         """
@@ -1944,7 +1943,7 @@ class LlamaBatchExt:
     def _states(cls, states, count):
         """Copy one state matrix and share its rows across a bulk insertion."""
         if states is None:
-            return [None] * count
+            return repeat(None, count)
         data = cls._embedding(states, "states")
         if data.ndim != 2 or len(data) != count:
             raise ValueError("states must be a 2-D matrix with one row per entry")
@@ -2130,26 +2129,8 @@ class LlamaBatchExt:
         state_rows (Sequence[int] or None): One borrowed device row per entry, instead of states.
         Lengths must match; validation failure leaves existing entries unchanged."""
         self._require_open()
-        flags = [False] * len(tokens) if outputs is None else outputs
-        if len(positions) != len(tokens) or len(flags) != len(tokens):
-            raise ValueError("tokens, positions and outputs must have equal lengths")
-        ids = self._seq_ids(seq_ids)
-        host_states = self._states(states, len(tokens))
-        rows = [None] * len(tokens) if state_rows is None else state_rows
-        if len(rows) != len(tokens) or (state_rows is not None and any(row is None for row in rows)):
-            raise ValueError("state_rows must have one row index per entry")
-        spans = self._entry_values(pool_spans, len(tokens), "pool_spans")
-        scopes = self._entry_values(attn_scopes, len(tokens), "attn_scopes")
-        entries = [
-            self._entry(
-                token, None, pos, ids, output, span,
-                attn_scope=scope, state=state, state_row=row, validated_seq_ids=ids,
-            )
-            for token, pos, output, span, scope, state, row in zip(tokens, positions, flags, spans, scopes, host_states, rows)
-        ]
-        start = len(self)
-        self._entries.extend(entries)
-        return tuple(range(start, len(self)))
+        return self._add_span(tokens, None, positions, seq_ids, outputs, pool_spans,
+                              attn_scopes, states, state_rows)
 
     def add_embeddings(
         self, embeddings, *, positions: Sequence, seq_ids: Sequence[int] = (0,),
@@ -2171,22 +2152,34 @@ class LlamaBatchExt:
         data = self._embedding(embeddings)
         if data.ndim != 2:
             raise ValueError("Bulk embeddings require a 2-D matrix")
-        flags = [False] * len(data) if outputs is None else outputs
-        if len(positions) != len(data) or len(flags) != len(data):
-            raise ValueError("embeddings, positions and outputs must have equal lengths")
+        return self._add_span(None, data, positions, seq_ids, outputs, pool_spans,
+                              attn_scopes, states, state_rows)
+
+    def _add_span(self, tokens, embeddings, positions, seq_ids, outputs, pool_spans,
+                  attn_scopes, states, state_rows):
+        count = len(tokens) if tokens is not None else len(embeddings)
+        if len(positions) != count or (outputs is not None and len(outputs) != count):
+            name = "tokens" if tokens is not None else "embeddings"
+            raise ValueError(f"{name}, positions and outputs must have equal lengths")
         ids = self._seq_ids(seq_ids)
-        host_states = self._states(states, len(data))
-        rows = [None] * len(data) if state_rows is None else state_rows
-        if len(rows) != len(data) or (state_rows is not None and any(row is None for row in rows)):
+        host_states = self._states(states, count)
+        if state_rows is not None and (len(state_rows) != count or any(row is None for row in state_rows)):
             raise ValueError("state_rows must have one row index per entry")
-        spans = self._entry_values(pool_spans, len(data), "pool_spans")
-        scopes = self._entry_values(attn_scopes, len(data), "attn_scopes")
+        rows = repeat(None, count) if state_rows is None else state_rows
+        flags = repeat(False, count) if outputs is None else outputs
+        spans = self._entry_values(pool_spans, count, "pool_spans")
+        scopes = self._entry_values(attn_scopes, count, "attn_scopes")
+        entries_with_metadata = zip(
+            repeat(None, count) if tokens is None else tokens,
+            repeat(None, count) if embeddings is None else embeddings,
+            positions, flags, spans, scopes, host_states, rows,
+        )
         entries = [
             self._entry(
-                None, embedding, pos, ids, output, span,
+                token, embedding, pos, ids, output, span,
                 attn_scope=scope, state=state, state_row=row, validated_seq_ids=ids,
             )
-            for embedding, pos, output, span, scope, state, row in zip(data, positions, flags, spans, scopes, host_states, rows)
+            for token, embedding, pos, output, span, scope, state, row in entries_with_metadata
         ]
         start = len(self)
         self._entries.extend(entries)
