@@ -34,6 +34,11 @@ This package provides:
             - [Qwen3.5 image chat with MTP](#qwen35-image-chat-with-mtp)
         - [DFlash, DFlash2, and DSpark speculative decoding](https://github.com/JamePeng/llama-cpp-python#dflash-dflash2-and-dspark-speculative-decoding)
         - [N-gram speculative decoding](https://github.com/JamePeng/llama-cpp-python#n-gram-speculative-decoding)
+    - [Decision Models](#decision-models)
+        - [Choice — select a label](#choice--select-a-label)
+        - [Score — rate on an ordered scale](#score--rate-on-an-ordered-scale)
+        - [Noul — estimate whether a statement is true](#noul--estimate-whether-a-statement-is-true)
+        - [Supported decision models](#supported-decision-models)
     - [Multi-modal Models Support](https://github.com/JamePeng/llama-cpp-python#multi-modal-models)
         - Support Models Lists
         - [Introducing Generic MTMD Chat Handler](https://github.com/JamePeng/llama-cpp-python#generic-mtmd-chat-handler)
@@ -774,8 +779,7 @@ The same `Llama` instance also supports:
 - OpenAI-compatible tool calling through `tools` and `tool_choice`
 - typed OpenAI v1 responses with `create_chat_completion_openai_v1()`
 - embeddings and reranking through `LlamaEmbedding`
-- typed decisions with `create_decision()` on compatible GGUFs.
-  See the [text, image and audio examples](examples/decision_examples/README.md).
+- typed decisions with `create_decision()` on compatible GGUFs. [Decision models](#decision-models)
 - speculative decoding through `SpecConfig`
 - multimodal GGUF models through `mmproj_path`
 
@@ -1394,6 +1398,98 @@ python -m examples.benchmark.benchmark_speculative -h
   should use `speculative=SpecConfig(...)`.
 * Close `Llama` explicitly in long-running applications to release an external
   draft model and its context deterministically.
+
+---
+
+## Decision Models
+
+Use `Llama.create_decision(state, questions)` to classify an input, rate it on
+an ordered scale, or estimate whether a statement holds. Load a decision GGUF
+like any other local model. Its `<architecture>.decision.type` metadata selects
+the adapter automatically.
+
+Load Laya once and use the same support ticket for any of the three examples.
+Each question has an ID of your choice. Use that ID to read its answer.
+
+```python
+from llama_cpp import Llama
+
+llm = Llama(model_path="Laya-BF16.gguf", verbose=False)
+ticket = "I was charged twice for the same order. Please refund the extra charge today."
+```
+
+### `choice` — select a label
+
+Map each label to a description in `criteria`. Use `choice` to route the
+ticket and `probabilities` to see how the model scored each team.
+
+```python
+result = llm.create_decision(state=ticket, questions={
+    "route": {
+        "type": "choice",
+        "instructions": "Which team should handle this ticket?",
+        "criteria": {"billing": "Charges and refunds", "support": "Technical problems"},
+    }
+})
+answer = result["answers"]["route"]
+print(answer["choice"], answer["probabilities"])
+```
+
+### `score` — rate on an ordered scale
+
+List the levels in order. Here `0` means routine and `2` means urgent.
+Laya returns a probability-weighted score, so the rating can fall between
+levels. The `legend` maps each level ID to its description.
+
+```python
+result = llm.create_decision(state=ticket, questions={
+    "urgency": {
+        "type": "score",
+        "instructions": "How quickly does the customer want a response?",
+        "criteria": ["Routine, no deadline", "Soon, within a few days", "Urgent, today"],
+    }
+})
+answer = result["answers"]["urgency"]
+print(answer["score"], answer["legend"])
+```
+
+### `noul` — estimate whether a statement is true
+
+Put the statement in `instructions`. The `noul` field gives its estimated
+probability from 0 to 1.
+
+```python
+result = llm.create_decision(state=ticket, questions={
+    "refund": {"type": "noul", "instructions": "The customer explicitly requests a refund."}
+})
+print(result["answers"]["refund"]["noul"])
+```
+
+With Laya, you can also include all three IDs in one `questions` dictionary
+and read them from the same `answers` object. Call `llm.close()` when finished.
+
+### Supported decision models
+
+| GGUF decision type | Inputs and model-specific behavior |
+| --- | --- |
+| `laya`, `lev`, `kev`, `nimble`, `granite-switch`, `vllm-decision2` | Text or structured JSON state. |
+| `openjev`, `pplx-decider`, `vllm-d3`, `h2o-lightning`, `lfm2-d1` | Text and images. |
+| `clef` | Scores all questions in one pass. Media support depends on the projector and decoder. |
+| `cloudflare-clef-omni` | Text, images and audio. Images precede audio clips, with input order preserved within each kind. |
+| `lfm2-d1-omni` | Text, images or one audio clip per request. |
+| `lfm3-d1`, `lfm3-d1-omni` | Text, images and video frames with a video-enabled MTMD build. The Omni variant also accepts audio and spoken instructions. |
+| `openbmb-minicpm-ocr-jev` | OCR text in `state` plus two images. Pass the original image first and the rendered OCR result second. |
+
+For media input, load the matching projector with `mmproj_path` and pass
+base64 data URLs in `images`, `audio` or `files`. The example CLI handles
+the encoding for a local recording. Run it from the repository root.
+
+```sh
+python -m examples.decision_examples --model d1-omni-600M-BF16.gguf --mmproj mmproj-d1-omni-600M-BF16.gguf --audio recording.wav
+```
+
+See the examples for custom question schemas, mixed image and audio requests,
+and batch sizing. [SystemOne decision examples](examples/decision_examples/README.md)
 
 ---
 
