@@ -1545,14 +1545,9 @@ class LlamaMTPDecoding(_LlamaModelDraftEngine):
                 llama_cpp_lib.llama_context_type.LLAMA_CONTEXT_TYPE_MTP
             )
             draft_ctx_params.ctx_other = target_context.ctx
-            # Candidate generation can advance the draft context by at most
-            # draft_n_max positions. Keep native recurrent snapshots so the
-            # speculative branch can normally be discarded without serializing
-            # state through host memory.
-            draft_ctx_params.n_rs_seq = min(
-                config.draft_n_max,
-                max(0, min(draft_ctx_params.n_batch, draft_ctx_params.n_ubatch or draft_ctx_params.n_batch) - 2),
-            )
+            # Match common_speculative_init_result: an MTP head can have no
+            # recurrent layers even when its target uses recurrent rollback.
+            draft_ctx_params.n_rs_seq = 0
             # llama.cpp's draft context produces one output per sequence.  Keeping
             # this separate from the target verification limits avoids reserving
             # an unnecessary (1 + n_draft) output buffer in the MTP graph.

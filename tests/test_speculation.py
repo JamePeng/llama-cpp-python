@@ -1139,15 +1139,17 @@ def test_mtp_initialization_reads_suppression_from_draft_model(monkeypatch, exte
 
     target_model, sidecar = model([30]), model([31])
     params = llama_cpp_lib.llama_context_default_params()
+    params.n_rs_seq = 2
+    params.n_ubatch = 128
     context = SimpleNamespace(n_batch=lambda: 8, get_ctx_other=lambda: ctypes.c_void_p(1) if shared else None,
                               set_embeddings_nextn=Mock(), close=Mock())
-    target_context = SimpleNamespace(ctx=ctypes.c_void_p(1), set_embeddings_nextn=Mock())
+    target_context = SimpleNamespace(ctx=ctypes.c_void_p(1), n_ctx=lambda: 512, set_embeddings_nextn=Mock())
     if fail:
         context.set_embeddings_nextn.side_effect = RuntimeError("nextn setup")
     monkeypatch.setattr(LlamaMTPDecoding, "_load_draft_model", lambda *args, **kwargs: sidecar)
-    monkeypatch.setattr(LlamaMTPDecoding, "_build_draft_context_params", lambda *args: params)
     monkeypatch.setattr(LlamaMTPDecoding, "_enable_backend_sampling", lambda *args: None)
-    monkeypatch.setattr(internals, "LlamaContext", lambda **kwargs: context)
+    make_context = Mock(return_value=context)
+    monkeypatch.setattr(internals, "LlamaContext", make_context)
     batch = SimpleNamespace(close=Mock())
     monkeypatch.setattr(internals, "LlamaBatchExt", lambda **kwargs: batch)
     with pytest.raises(RuntimeError, match="nextn setup") if fail else nullcontext():
@@ -1157,6 +1159,10 @@ def test_mtp_initialization_reads_suppression_from_draft_model(monkeypatch, exte
             model_params=None, context_params=params, verbose=False,
         )) as engine:
             assert engine._suppressed_tokens == ((31,) if external else (30,))
+    draft_params = make_context.call_args.kwargs["params"]
+    assert draft_params.n_ubatch == 128
+    assert draft_params.n_rs_seq == 0
+    assert params.n_rs_seq == 2
     (sidecar if external else target_model).suppress_tokens.assert_called_once_with()
     (target_model if external else sidecar).suppress_tokens.assert_not_called()
     batch.close.assert_called_once_with()
@@ -1901,11 +1907,11 @@ def shared_mtp_model(request):
                                draft_n_ubatch=2 if fallback else 0),
     )) as llm:
         assert llm.is_hybrid and llm._model.n_layer_nextn() > 0
+        assert llm.speculative.draft_context.n_rs_seq() == 0
         if fallback:
-            # Cover a draft micro-batch smaller than target verification batches.
+            # Exercise target checkpoint fallback with a smaller draft micro-batch.
             assert llm.speculative.draft_context.n_ubatch() == 2
             llm._ctx.n_rs_seq = lambda: 0
-            llm.speculative._use_native_draft_rollback = False
         if checkpoints == 0:
             capture = Mock(side_effect=AssertionError("Target checkpoints are disabled"))
             llm._hybrid_cache_mgr._get_data_ext = capture
@@ -1972,7 +1978,7 @@ def test_real_mtp_device_hidden_rows_match_independent_host_capture(mtp_model, m
 
 
 def test_real_mtp_verification_and_interrupted_retry(mtp_model):
-    llm, fallback = mtp_model
+    llm, _ = mtp_model
     def complete():
         return llm.create_completion("Count from 1 to 20: 1,", max_tokens=16,
                                      temperature=0, seed=42)["choices"][0]["text"]
@@ -1980,10 +1986,7 @@ def test_real_mtp_verification_and_interrupted_retry(mtp_model):
     stats = llm.last_speculative_stats
     assert stats["drafted"] > 0 and stats["verified"] > 0
     assert stats["checkpoint_restores"] > 0
-    if fallback:
-        assert stats["checkpoint_device_captures"] > 0
-    else:
-        assert stats["checkpoint_native_captures"] > 0
+    assert stats["checkpoint_device_captures"] > 0
     llm.reset()
     stream = llm.create_completion("Count from 1 to 20: 1,", stream=True,
                                    max_tokens=16, temperature=0, seed=42)
