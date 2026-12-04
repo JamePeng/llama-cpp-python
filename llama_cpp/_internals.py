@@ -1777,17 +1777,12 @@ class LlamaBatchEntry:
     position: Tuple[int, ...]
     seq_ids: Tuple[int, ...]
     output: bool = False
-    decision_order: int = 0
+    pool_span: int = 0
     state: Optional[npt.NDArray[np.float32]] = None
     embd_row: Optional[int] = None
     state_row: Optional[int] = None
-    decision_group: int = 0
-    pool_span: int = 0
+    attn_scope: int = 0
 
-    @property
-    def attn_scope(self) -> int:
-        """Attention scope, also exposed under its original decision_group name."""
-        return self.decision_group
 
 
 class LlamaBatchExt:
@@ -1809,10 +1804,8 @@ class LlamaBatchExt:
     * ``set_pool_span(index, span)`` assigns an entry to a pooling span.
       ``set_pool_span_type(span, role)`` configures the entire span. Unset
       roles use context pooling. Pass explicit IDs to retrieve outputs.
-    * Legacy ``decision_order=`` / ``decision_orders=``: each contiguous run
-      of the same nonzero role becomes one span in the submitted range.
     * ``set_attn_scope(index, scope)`` assigns an attention scope to an entry.
-    * ``decision_group=`` / ``decision_groups=``: for packed questions in a
+    * ``attn_scope=`` / ``attn_scopes=``: for packed questions in a
       context without memory. Group 0 is shared state, positive IDs identify
       questions within the sequence.
 
@@ -1833,8 +1826,6 @@ class LlamaBatchExt:
     Closing the context closes its batches. Prefer a context manager for cleanup;
     the builder and context are not safe for concurrent use.
     """
-
-    _decision_orders = frozenset(int(v) for v in llama_cpp.llama_decision_order)
 
     def __init__(self, *, context: LlamaContext):
         """Allocate a reusable native batch bound to an open context.
@@ -1903,7 +1894,7 @@ class LlamaBatchExt:
             raise ValueError("seq_ids must be nonempty and within context sequence capacity")
         return ids
 
-    def _entry(self, token, embedding, position, seq_ids, output, decision_order, *, decision_group, state=None, embd_row=None, state_row=None, validated_seq_ids=None):
+    def _entry(self, token, embedding, position, seq_ids, output, pool_span, *, attn_scope, state=None, embd_row=None, state_row=None, validated_seq_ids=None):
         """Validate input metadata and construct a logical entry without copying features."""
         if token is not None:
             token = self._integer(token, "token")
@@ -1929,13 +1920,16 @@ class LlamaBatchExt:
             pos = tuple(self._integer(p, "position") for p in position)
         if len(pos) != n_pos or any(p < 0 or p > 2**31 - 1 for p in pos):
             raise ValueError(f"position requires {n_pos} nonnegative int32 values")
-        order = self._integer(decision_order, "decision_order")
-        if order not in self._decision_orders:
-            raise ValueError("Unknown decision_order")
-        group = self._integer(decision_group, "decision_group")
-        if not 0 <= group <= 2**31 - 1:
-            raise ValueError("decision_group must be a nonnegative int32")
-        return LlamaBatchEntry(token, embedding, pos, ids, bool(output), order, state, embd_row, state_row, decision_group=group)
+        span = self._nonnegative_int32(pool_span, "pool_span")
+        scope = self._nonnegative_int32(attn_scope, "attn_scope")
+        return LlamaBatchEntry(token, embedding, pos, ids, bool(output), span, state, embd_row, state_row, scope)
+
+    @classmethod
+    def _nonnegative_int32(cls, value, name: str) -> int:
+        value = cls._integer(value, name)
+        if not 0 <= value <= 2**31 - 1:
+            raise ValueError(f"{name} must be a nonnegative int32")
+        return value
 
     @staticmethod
     def _embedding(data, name="embedding"):
@@ -1957,7 +1951,7 @@ class LlamaBatchExt:
         return data
 
     @staticmethod
-    def _decision_values(values, count, name):
+    def _entry_values(values, count, name):
         if values is None:
             return repeat(0, count)
         if len(values) != count:
@@ -1979,10 +1973,8 @@ class LlamaBatchExt:
     def set_pool_span(self, index: int, span: int) -> None:
         """Assign a logical entry to an explicit span; zero clears its assignment."""
         index = self._entry_index(index)
-        span = self._integer(span, "span")
-        if not 0 <= span <= 2**31 - 1:
-            raise ValueError("span must be a nonnegative int32")
-        self._entries[index] = replace(self._entries[index], pool_span=span, decision_order=0)
+        span = self._nonnegative_int32(span, "pool_span")
+        self._entries[index] = replace(self._entries[index], pool_span=span)
 
     def set_pool_span_type(self, span: int, span_type: int) -> None:
         """Set the role of a positive span ID for subsequent renders until reset."""
@@ -1999,29 +1991,18 @@ class LlamaBatchExt:
     def set_attn_scope(self, index: int, scope: int) -> None:
         """Set a logical entry's attention scope. Zero is shared across scopes."""
         index = self._entry_index(index)
-        scope = self._integer(scope, "scope")
-        if not 0 <= scope <= 2**31 - 1:
-            raise ValueError("scope must be a nonnegative int32")
-        self._entries[index] = replace(self._entries[index], decision_group=scope)
+        scope = self._nonnegative_int32(scope, "attn_scope")
+        self._entries[index] = replace(self._entries[index], attn_scope=scope)
 
     def _render_pool_spans(self, entries, start: int) -> None:
-        # Legacy callers supply roles rather than IDs. Reserve explicit IDs
-        # before allocating one ID per legacy run in this native submission.
-        reserved = {e.pool_span for e in entries} | self._pool_span_types.keys()
         seen = set()
-        next_id = 1
         idx = 0
-        for (span, order), run in groupby(entries, key=lambda e: (e.pool_span, e.decision_order)):
-            if order:
-                while next_id in reserved:
-                    next_id += 1
-                span = next_id
-                next_id += 1
+        for span, run in groupby(entries, key=lambda e: e.pool_span):
             if span:
                 if span in seen:
                     raise ValueError(f"Pool span {span} must occupy one contiguous run")
                 seen.add(span)
-                role = order or self._pool_span_types.get(span)
+                role = self._pool_span_types.get(span)
                 if role:
                     self._check(llama_cpp.llama_batch_ext_set_pool_span_type(self._native, span, role),
                                 "pool span type", start + idx)
@@ -2046,25 +2027,25 @@ class LlamaBatchExt:
         """Return the maximum entries per native submission (context.n_batch())."""
         return self._capacity
 
-    def add_token(self, token: int, position: int, seq_ids: Sequence[int] = (0,), output: bool = False, *, decision_order: int = 0, decision_group: int = 0, state=None, state_row: Optional[int] = None) -> int:
+    def add_token(self, token: int, position: int, seq_ids: Sequence[int] = (0,), output: bool = False, *, pool_span: int = 0, attn_scope: int = 0, state=None, state_row: Optional[int] = None) -> int:
         """Append one text entry and return its logical index (int).
 
         token (int): Vocabulary ID; position (int): Scalar model position.
         seq_ids (Sequence[int]): Context sequences sharing this entry, default (0,).
         output (bool): Request an output row, default False.
-        decision_order (int): Decision-head metadata, default 0 for ordinary text.
-        decision_group (int): Shared state (0) or a packed question ID (> 0).
+        pool_span (int): Pooling span ID, or zero for an unassigned entry.
+        attn_scope (int): Shared state (0) or a packed question ID (> 0).
         state (array-like or None): Separate hidden state, copied when supplied.
         state_row (int or None): Borrow a NextN device state row instead of state."""
         self._require_open()
         state = None if state is None else self._embedding(state, "state")
-        entry = self._entry(token, None, position, seq_ids, output, decision_order, decision_group=decision_group, state=state, state_row=state_row)
+        entry = self._entry(token, None, position, seq_ids, output, pool_span, attn_scope=attn_scope, state=state, state_row=state_row)
         self._entries.append(entry)
         return len(self) - 1
 
     def add_embd_row(
         self, row: int, position, seq_ids: Sequence[int] = (0,), output: bool = False,
-        *, decision_order: int = 0, decision_group: int = 0,
+        *, pool_span: int = 0, attn_scope: int = 0,
         state=None, state_row: Optional[int] = None,
     ) -> int:
         """Reference a device feature row from ctx_other; return its entry index.
@@ -2080,15 +2061,15 @@ class LlamaBatchExt:
         self._require_open()
         state = None if state is None else self._embedding(state, "state")
         entry = self._entry(
-            None, None, position, seq_ids, output, decision_order,
-            decision_group=decision_group, embd_row=row, state=state, state_row=state_row,
+            None, None, position, seq_ids, output, pool_span,
+            attn_scope=attn_scope, embd_row=row, state=state, state_row=state_row,
         )
         self._entries.append(entry)
         return len(self) - 1
 
     def add_embedding(
         self, embedding, position, seq_ids: Sequence[int] = (0,), output: bool = False,
-        *, decision_order: int = 0, decision_group: int = 0,
+        *, pool_span: int = 0, attn_scope: int = 0,
         state=None, state_row: Optional[int] = None,
     ) -> int:
         """Copy one external feature entry and return its logical index (int).
@@ -2102,15 +2083,15 @@ class LlamaBatchExt:
         self._require_open()
         state = None if state is None else self._embedding(state, "state")
         entry = self._entry(
-            None, self._embedding(embedding), position, seq_ids, output, decision_order,
-            decision_group=decision_group, state=state, state_row=state_row,
+            None, self._embedding(embedding), position, seq_ids, output, pool_span,
+            attn_scope=attn_scope, state=state, state_row=state_row,
         )
         self._entries.append(entry)
         return len(self) - 1
 
     def add_token_embedding(
         self, token: int, embedding, position: int, seq_ids: Sequence[int] = (0,), output: bool = False,
-        *, decision_order: int = 0, decision_group: int = 0,
+        *, pool_span: int = 0, attn_scope: int = 0,
         state=None, state_row: Optional[int] = None,
     ) -> int:
         """Append a token ID and token embedding; return its logical index (int).
@@ -2126,16 +2107,16 @@ class LlamaBatchExt:
         self._require_open()
         state = None if state is None else self._embedding(state, "state")
         entry = self._entry(
-            token, self._embedding(embedding), position, seq_ids, output, decision_order,
-            decision_group=decision_group, state=state, state_row=state_row,
+            token, self._embedding(embedding), position, seq_ids, output, pool_span,
+            attn_scope=attn_scope, state=state, state_row=state_row,
         )
         self._entries.append(entry)
         return len(self) - 1
 
     def add_tokens(
         self, tokens: Sequence[int], *, positions: Sequence[int], seq_ids: Sequence[int] = (0,),
-        outputs: Optional[Sequence[bool]] = None, decision_orders: Optional[Sequence[int]] = None,
-        decision_groups: Optional[Sequence[int]] = None, states=None, state_rows: Optional[Sequence[int]] = None,
+        outputs: Optional[Sequence[bool]] = None, pool_spans: Optional[Sequence[int]] = None,
+        attn_scopes: Optional[Sequence[int]] = None, states=None, state_rows: Optional[Sequence[int]] = None,
     ) -> Tuple[int, ...]:
         """Append a validated text span; return logical indices (Tuple[int, ...]).
 
@@ -2143,8 +2124,8 @@ class LlamaBatchExt:
             One scalar model position per token.
         seq_ids (Sequence[int]): Common sequence IDs, default (0,).
         outputs (Optional[Sequence[bool]]): One flag per token; None means all False.
-        decision_orders (Optional[Sequence[int]]): One decision order per token, default 0.
-        decision_groups (Optional[Sequence[int]]): One decision group per token, default 0.
+        pool_spans (Optional[Sequence[int]]): One pooling span ID per token, default 0.
+        attn_scopes (Optional[Sequence[int]]): One attention scope per token, default 0.
         states (array-like or None): Matrix [entries, state_width], copied once.
         state_rows (Sequence[int] or None): One borrowed device row per entry, instead of states.
         Lengths must match; validation failure leaves existing entries unchanged."""
@@ -2157,14 +2138,14 @@ class LlamaBatchExt:
         rows = [None] * len(tokens) if state_rows is None else state_rows
         if len(rows) != len(tokens) or (state_rows is not None and any(row is None for row in rows)):
             raise ValueError("state_rows must have one row index per entry")
-        orders = self._decision_values(decision_orders, len(tokens), "decision_orders")
-        groups = self._decision_values(decision_groups, len(tokens), "decision_groups")
+        spans = self._entry_values(pool_spans, len(tokens), "pool_spans")
+        scopes = self._entry_values(attn_scopes, len(tokens), "attn_scopes")
         entries = [
             self._entry(
-                token, None, pos, ids, output, order,
-                decision_group=group, state=state, state_row=row, validated_seq_ids=ids,
+                token, None, pos, ids, output, span,
+                attn_scope=scope, state=state, state_row=row, validated_seq_ids=ids,
             )
-            for token, pos, output, order, group, state, row in zip(tokens, positions, flags, orders, groups, host_states, rows)
+            for token, pos, output, span, scope, state, row in zip(tokens, positions, flags, spans, scopes, host_states, rows)
         ]
         start = len(self)
         self._entries.extend(entries)
@@ -2172,8 +2153,8 @@ class LlamaBatchExt:
 
     def add_embeddings(
         self, embeddings, *, positions: Sequence, seq_ids: Sequence[int] = (0,),
-        outputs: Optional[Sequence[bool]] = None, decision_orders: Optional[Sequence[int]] = None,
-        decision_groups: Optional[Sequence[int]] = None, states=None, state_rows: Optional[Sequence[int]] = None,
+        outputs: Optional[Sequence[bool]] = None, pool_spans: Optional[Sequence[int]] = None,
+        attn_scopes: Optional[Sequence[int]] = None, states=None, state_rows: Optional[Sequence[int]] = None,
     ) -> Tuple[int, ...]:
         """Copy a feature span once; return logical indices (Tuple[int, ...]).
 
@@ -2181,8 +2162,8 @@ class LlamaBatchExt:
         positions (Sequence): Scalars, or [entries, 4] for M-RoPE/IM-RoPE.
         seq_ids (Sequence[int]): Common sequence IDs, default (0,).
         outputs (Optional[Sequence[bool]]): One flag per entry; None means all False.
-        decision_orders (Optional[Sequence[int]]): One decision order per entry, default 0.
-        decision_groups (Optional[Sequence[int]]): One decision group per entry, default 0.
+        pool_spans (Optional[Sequence[int]]): One pooling span ID per entry, default 0.
+        attn_scopes (Optional[Sequence[int]]): One attention scope per entry, default 0.
         states (array-like or None): Matrix [entries, state_width], copied once.
         state_rows (Sequence[int] or None): One borrowed device row per entry, instead of states.
         Lengths must match; validation failure leaves existing entries unchanged."""
@@ -2198,14 +2179,14 @@ class LlamaBatchExt:
         rows = [None] * len(data) if state_rows is None else state_rows
         if len(rows) != len(data) or (state_rows is not None and any(row is None for row in rows)):
             raise ValueError("state_rows must have one row index per entry")
-        orders = self._decision_values(decision_orders, len(data), "decision_orders")
-        groups = self._decision_values(decision_groups, len(data), "decision_groups")
+        spans = self._entry_values(pool_spans, len(data), "pool_spans")
+        scopes = self._entry_values(attn_scopes, len(data), "attn_scopes")
         entries = [
             self._entry(
-                None, embedding, pos, ids, output, order,
-                decision_group=group, state=state, state_row=row, validated_seq_ids=ids,
+                None, embedding, pos, ids, output, span,
+                attn_scope=scope, state=state, state_row=row, validated_seq_ids=ids,
             )
-            for embedding, pos, output, order, group, state, row in zip(data, positions, flags, orders, groups, host_states, rows)
+            for embedding, pos, output, span, scope, state, row in zip(data, positions, flags, spans, scopes, host_states, rows)
         ]
         start = len(self)
         self._entries.extend(entries)
@@ -2230,11 +2211,11 @@ class LlamaBatchExt:
         if count > self._capacity:
             raise ValueError("Batch range exceeds context.n_batch(); submit a smaller range")
         entries = self._entries[start:start + count]
-        has_spans = any(e.pool_span or e.decision_order for e in entries)
+        has_spans = any(e.pool_span for e in entries)
         if has_spans and count > self._context.n_ubatch():
             raise ValueError("A range with pooling spans must fit in one n_ubatch")
         if any(e.attn_scope for e in entries) and self._context.get_memory():
-            raise ValueError("Nonzero attention scope (decision_group) requires a context without memory")
+            raise ValueError("Nonzero attn_scope requires a context without memory")
         device_rows = sum(e.embd_row is not None for e in entries)
         if device_rows and device_rows != count:
             raise ValueError("Device rows cannot mix with token or embedding entries")

@@ -95,12 +95,12 @@ embedding and mixed inputs require the corresponding specialized methods.
 `LlamaBatchExt` insertion signatures:
 
 ```text
-add_token(token, position, seq_ids=(0,), output=False, *, decision_order=0, decision_group=0, state=None, state_row=None)
-add_tokens(tokens, *, positions, seq_ids=(0,), outputs=None, decision_orders=None, decision_groups=None, states=None, state_rows=None)
-add_embd_row(row, position, seq_ids=(0,), output=False, *, decision_order=0, decision_group=0, state=None, state_row=None)
-add_embedding(embedding, position, seq_ids=(0,), output=False, *, decision_order=0, decision_group=0, state=None, state_row=None)
-add_embeddings(embeddings, *, positions, seq_ids=(0,), outputs=None, decision_orders=None, decision_groups=None, states=None, state_rows=None)
-add_token_embedding(token, embedding, position, seq_ids=(0,), output=False, *, decision_order=0, decision_group=0, state=None, state_row=None)
+add_token(token, position, seq_ids=(0,), output=False, *, pool_span=0, attn_scope=0, state=None, state_row=None)
+add_tokens(tokens, *, positions, seq_ids=(0,), outputs=None, pool_spans=None, attn_scopes=None, states=None, state_rows=None)
+add_embd_row(row, position, seq_ids=(0,), output=False, *, pool_span=0, attn_scope=0, state=None, state_row=None)
+add_embedding(embedding, position, seq_ids=(0,), output=False, *, pool_span=0, attn_scope=0, state=None, state_row=None)
+add_embeddings(embeddings, *, positions, seq_ids=(0,), outputs=None, pool_spans=None, attn_scopes=None, states=None, state_rows=None)
+add_token_embedding(token, embedding, position, seq_ids=(0,), output=False, *, pool_span=0, attn_scope=0, state=None, state_row=None)
 ```
 
 | Input | Type and meaning |
@@ -114,8 +114,8 @@ add_token_embedding(token, embedding, position, seq_ids=(0,), output=False, *, d
 | `position` / `positions` | Nonnegative int32 model position / one position per entry. Token and paired entries use scalars; embedding-only and device-row entries use four coordinates for M-RoPE/IM-RoPE, otherwise scalars. Bulk coordinates are entry-major: `[entries, 4]`. |
 | `seq_ids` | Nonempty sequence of integer IDs in `[0, context.n_seq_max())`. Multiple IDs share the same input and position; bulk calls apply the same IDs to every entry. |
 | `output` / `outputs` | Boolean flag / one flag per entry. Defaults request no outputs. |
-| `decision_order` / `decision_orders` | A `llama_decision_order` value per entry. Bulk calls take a sequence matching the number of inputs. The default `0` leaves the entry outside the decision head's spans. Supported input types depend on the model's decision head. |
-| `decision_group` / `decision_groups` | Group 0 (default) is shared state. In a context without memory, give each packed question a distinct positive int32 ID so full-attention layers mask the other questions. With native memory, rendering a range containing a nonzero group raises `ValueError`. |
+| `pool_span` / `pool_spans` | A nonnegative int32 span ID per entry. Zero leaves an entry outside all spans. Assign a role to the entire span with `set_pool_span_type()`. |
+| `attn_scope` / `attn_scopes` | Group 0 (default) is shared state. In a context without memory, give each packed question a distinct positive int32 ID so full-attention layers mask the other questions. With native memory, rendering a range containing a nonzero group raises `ValueError`. |
 
 Single-entry methods return an integer logical index. Bulk methods return a tuple
 of logical indices and validate the complete span before appending it.
@@ -130,14 +130,13 @@ Use `batch.set_pool_span_type(span, role)` once per decision question or
 option span. Untyped spans use the context's pooling type. After evaluation,
 `ctx.get_embeddings_pool_span(span)` returns a borrowed pointer or NULL.
 Copy one float for an option score, or `n_embd_out` floats for a pooled
-embedding, before the next evaluation. Legacy decision orders generate a
-span for each contiguous run of the same nonzero role in the submitted range.
+embedding, before the next evaluation.
 
 `batch.set_attn_scope(index, scope)` sets the attention scope independently
-of pooling. It updates the same value supplied by `decision_group`.
+of pooling. It updates the same value supplied by `attn_scope`.
 Explicit IDs and roles survive re-rendering a range. Reset clears them.
 
-Bulk calls accept per-entry output flags, decision orders and decision groups.
+Bulk calls accept per-entry output flags, pooling span IDs and attention scopes.
 `add_token_embedding()` attaches both a token
 ID and external features to one entry. A submitted range containing such paired
 entries must contain only paired entries. All embeddings in a range must have

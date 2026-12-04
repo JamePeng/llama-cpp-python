@@ -2,7 +2,7 @@
 title: llama.cpp ctypes Bindings
 module_name: llama_cpp.llama_cpp
 source_file: llama_cpp/llama_cpp.py
-last_updated: 2026-11-30
+last_updated: 2026-12-03
 version_target: "latest"
 ---
 
@@ -142,8 +142,12 @@ the result may contain embedded NUL bytes.
 
 The staging APIs in [`llama-ext.h`](../../../vendor/llama.cpp/src/llama-ext.h)
 allow breaking changes and C++ types. Python binds model queries, quantization
-helpers, graph reservation, and the per-entry decision-order and decision-group
-setters. See the [batch submission rules](LlamaBatch.md#submission-and-outputs)
+helpers, graph reservation, pooling spans and attention scopes. Assign entries
+with `llama_batch_ext_set_pool_span`, set a span's role with
+`llama_batch_ext_set_pool_span_type`, and read its output by ID with
+`llama_get_embeddings_pool_span`. For packed questions, set each entry's
+scope with `llama_batch_ext_set_attn_scope`.
+See the [batch submission rules](LlamaBatch.md#submission-and-outputs)
 for range and context restrictions. Speculative feature transfer is
 now part of the public C API described below.
 

@@ -1009,20 +1009,22 @@ def test_interleaved_decode_range_limits_and_output_mapping(batch_runtime, monke
     assert r.batch.submitted_indices == (2, 3)
 
 
-def test_packed_decision_groups_survive_range_render_and_retry(batch_runtime, monkeypatch):
+def test_packed_attention_scopes_survive_range_render_and_retry(batch_runtime, monkeypatch):
     r = batch_runtime
-    r.batch.add_tokens([1, 2], positions=[0, 1], decision_orders=[0, 1])
-    r.batch.add_token(3, 2, decision_order=2, decision_group=1)
+    r.batch.add_tokens([1, 2], positions=[0, 1], pool_spans=[0, 1])
+    r.batch.add_token(3, 2, pool_span=2, attn_scope=1)
     r.batch.add_embeddings(
-        [[1, 2]], positions=[(2, 2, 2, 0)], decision_orders=[4], decision_groups=[2],
+        [[1, 2]], positions=[(2, 2, 2, 0)], pool_spans=[7], attn_scopes=[2],
     )
+    for span, role in ((1, 1), (2, 2), (7, 4)):
+        r.batch.set_pool_span_type(span, role)
     for groups in ([1], [1, -1], [1, 2**31], [1, False]):
-        with pytest.raises(ValueError, match="decision_group"):
-            r.batch.add_tokens([4, 5], positions=[3, 4], decision_groups=groups)
-    for orders in ([1], [1, 5], [1, False]):
-        with pytest.raises(ValueError, match="decision_order"):
-            r.batch.add_tokens([4, 5], positions=[3, 4], decision_orders=orders)
-    assert [entry.decision_group for entry in r.batch.entries] == [0, 0, 1, 2]
+        with pytest.raises(ValueError, match="attn_scope"):
+            r.batch.add_tokens([4, 5], positions=[3, 4], attn_scopes=groups)
+    for spans in ([1], [1, -1], [1, 2**31], [1, False]):
+        with pytest.raises(ValueError, match="pool_span"):
+            r.batch.add_tokens([4, 5], positions=[3, 4], pool_spans=spans)
+    assert [entry.attn_scope for entry in r.batch.entries] == [0, 0, 1, 2]
 
     lib = internals.llama_cpp
     roles, spans = Mock(return_value=True), Mock(return_value=True)
@@ -1038,13 +1040,13 @@ def test_packed_decision_groups_survive_range_render_and_retry(batch_runtime, mo
     r.context.encode(r.batch, start=1, count=3)
     native = r.calls[0][2]
     assert [call.args for call in groups.call_args_list] == [(native, 1, 1), (native, 2, 2)]
-    assert [call.args for call in spans.call_args_list] == [(native, 0, 1), (native, 1, 2), (native, 2, 3)]
-    assert [call.args for call in roles.call_args_list] == [(native, 1, 1), (native, 2, 2), (native, 3, 4)]
+    assert [call.args for call in spans.call_args_list] == [(native, 0, 1), (native, 1, 2), (native, 2, 7)]
+    assert [call.args for call in roles.call_args_list] == [(native, 1, 1), (native, 2, 2), (native, 7, 4)]
 
     monkeypatch.setattr(lib, "llama_get_memory", lambda _: 123)
     groups.reset_mock()
     for submit in (r.context.encode, r.context.decode):
-        with pytest.raises(ValueError, match="decision_group.*without memory"):
+        with pytest.raises(ValueError, match="attn_scope.*without memory"):
             submit(r.batch, start=2, count=1)
     groups.assert_not_called()
     assert len(r.calls) == 1
