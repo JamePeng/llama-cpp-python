@@ -7,6 +7,83 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.10-Milestone] Day-one Qwen4 multimodal chat and SystemOne decisions
+
+Python gained Qwen4-35B-A3B support on December 4, 2026, the day the weights
+were released. Run local image and video chat with the new Streamlit example,
+or use `Llama.create_decision()` to score structured questions with one of
+17 SystemOne heads. [Launch Qwen4 chat](examples/qwen4_mtmd_chat/README.md) · [Try a decision model](examples/decision_examples/README.md)
+
+**Upgrade note.** Applications that build decision batches directly must migrate
+to explicit pooling spans and attention scopes. [Batch migration](#migrating-decision-batches)
+
+### Measured performance
+
+| Workload | Result | Configuration and timing |
+| --- | --- | --- |
+| Qwen4 short-text generation | **86.68 tok/s** after the first token (Q8_0 target, PLE and MTP draft) | 10 CPU expert layers, expert cache off, one GPU MTP proposal per step. Mean time to first token was **0.52 s** across six 72-token completions. [Text benchmark](examples/vision_qwen4/README.md#cpu-moe-placement-for-short-text-generation) |
+| Qwen4 first image request | **5.089 s** for 72 output tokens (Q8_0 target and PLE, BF16 projector) | 9 CPU expert layers, ordinary decoding. At the same placement, one MTP proposal per step took **5.616 s**. [Image benchmark](examples/vision_qwen4/README.md#rtx-5090-image-benchmark) |
+| Lev prompt preparation on CPU | **14.8% less time** | Sorting shared state once cut median preparation time from **204.63 ms to 174.42 ms**. All 16 prompts produced identical token IDs. |
+
+For a smaller target, we recommend starting around six bits (`Q6_K`) when
+answer quality is a priority. NVFP4 may decode faster on GPUs with optimized
+FP4 kernels. This benchmark did not measure speed or quality for either alternative.
+
+Both Qwen4 benchmarks used a 1,024-token context and a 32 GB
+RTX 5090. Image latency is the median of three fresh processes on revision
+`a274a3948`, from projector initialization through prefill and generation,
+after target loading. The Lev test used 180 records and eight questions,
+with seven runs per implementation timed through tokenization.
+
+### Qwen4 multimodal chat
+
+- **Split GGUF loading.** Pass the Q8_0 target to `model_path`, its n-gram embedding table (PLE) to `model_shards`, and the BF16 vision projector to `mmproj_path`. For external MTP, set `SpecConfig.draft_model_path` to the matching Q8_0 draft. [Conversion flags and CLI example](examples/vision_qwen4/README.md#prepare-the-weights)
+- **Multi-turn video.** With video-enabled MTMD and FFmpeg, the English Streamlit app accepts MP4 and WebM clips and answers follow-up questions about their frames. It also remuxes self-contained M4S videos or an initialization segment and ordered media fragments from one track. [Setup, screenshot and video prerequisites](examples/qwen4_mtmd_chat/README.md)
+- **Per-reply reasoning.** The thinking switch sets `enable_thinking` in the Qwen4 template. It opens `<think>` at the default `high` effort or prefills `<think></think>` at `off`. Use `reasoning_budget` for thinking tokens and `max_tokens` for the whole reply. [Generation settings](examples/qwen4_mtmd_chat/README.md#generation-settings)
+- **External MTP fix.** The draft context now uses `n_rs_seq=0`, matching llama.cpp. This fixes a `GGML_ASSERT(buffer)` abort when Qwen4’s non-recurrent draft inherited the target micro-batch. Inherited `draft_n_ubatch` values of **128 and 512** both completed generation and accepted 20 of 22 proposals.
+
+### SystemOne decision models
+
+`Llama.create_decision(state, questions)` selects the head from GGUF metadata
+and returns answers by question ID. Use `choice` for a selected option and its
+probabilities, `score` for a numeric rating over ordered criteria, and `noul`
+for the probability that an instruction holds. Usage counts evaluated input
+tokens and reports zero output tokens.
+
+The 17 heads include Laya, Lev, Kev, Bespoke Nimble and OpenJev. With a
+matching projector, Clef Omni scores all questions in one pass over images
+and audio. LFM3 D1 accepts video frames, and its Omni variant also accepts
+spoken instructions. [Supported heads and inputs](examples/decision_examples/README.md)
+
+### Migrating decision batches
+
+| Previous `LlamaBatchExt` argument | Replacement | How to migrate |
+| --- | --- | --- |
+| `decision_order` / `decision_orders` | `pool_span` / `pool_spans` | Give each question or option span a positive ID. Assign its role with `batch.set_pool_span_type(span_id, role)`. Read `ctx.get_embeddings_pool_span(span_id)` and copy the result before the next evaluation. |
+| `decision_group` / `decision_groups` | `attn_scope` / `attn_scopes` | Use scope zero for shared state and positive scopes to isolate packed questions on contexts without memory. |
+
+The `llama_decision_order` enum and the `llama_batch_ext_set_decision_order`
+and `llama_batch_ext_set_decision_group` bindings were removed. Decode raises
+`ValueError` if the submitted range exceeds `n_batch`. Non-causal ranges and
+ranges containing pooling spans must also fit in `n_ubatch`. [Batch API guide](docs/wiki/modules/LlamaBatch.md)
+
+### Runtime and bindings
+
+- **Native backend.** Bundles llama.cpp 1.1.1 and GGML 1.2.0 at `e339c7d31`. The converter recognizes dense and MoE Qwen4 checkpoints and can read vocabulary files from `tokenizer-compat/`. The native chat parser supports Qwen4 tool messages and compact reasoning tags during assistant continuation. [Qwen release announcement](https://github.com/QwenLM/Qwen4#news) · [Upstream Qwen4 support](https://github.com/ggml-org/llama.cpp/pull/33626)
+- **Batch allocation.** Using iterators for defaults avoids three temporary lists during bulk token or embedding insertion. For 2,048 entries on 64-bit CPython, that saves **48 KiB** of reference storage when all three defaults apply. Tokenization also avoids a second list copy.
+- **Video tokenization.** MTMD `tokenize()` and `tokenize_parts()` accept video bytes with `allow_video=True`. Set `video_no_soundtrack=True` for frames only. [Multimodal API](docs/wiki/modules/LlamaMultimodal.md)
+- **Compatibility fixes.** RPC preflight recognizes protocol `11.0.0`. Python preserves an explicit `seed=0` and restores `embeddings` and `n_keep` when unpickling a model. The native sampler chain honors `use_infill` and the configured sampler order.
+
+### Since the 0.4.0 milestone
+
+- **Qwen4-35B-A3B day-one support.** The 0.4.10 Streamlit example supports multi-turn image and video chat with per-reply thinking controls. Upload MP4 or WebM clips directly. For M4S, the app remuxes a self-contained file or a matching initialization segment and ordered media fragments into MP4. [Run the chat](examples/qwen4_mtmd_chat/README.md)
+- **Inkling 2 Mini text and image inference.** Version 0.4.9 brought the target GGUF, BF16 vision projector and both optional Q8_0 drafts together in Python. On an RTX 5090, one text completion and two image requests ran **1.61× faster with DFlash2** and **1.48× faster with DSpark** than ordinary decoding. All three modes returned identical text on those inputs. [Setup and benchmark](docs/wiki/examples/vision/vision-inkling2.md)
+- **SystemOne decision models.** Version 0.4.10 introduced `Llama.create_decision()` for **17 decision heads**. Use `choice` to select an option, `score` to rate ordered criteria, or `noul` to estimate whether an instruction holds. OpenJev can score images, Clef Omni combines images and audio, and LFM3 D1 accepts video frames. [Model and input support](examples/decision_examples/README.md)
+- **Multimodal and speculative inference.** Python gained multimodal embeddings, reference-audio voice cloning, YuE2 stereo song generation and MTP image chat. In 0.4.10, Qwen4’s external MTP draft can inherit the target micro-batch. The Q8_0 short-text benchmark reached **86.68 tok/s after the first token** on a 32 GB RTX 5090.
+- **Runtime and migration.** Text generation, embeddings and speculative decoding moved to extended batches. Prefix reuse and checkpoint restoration became more efficient, and callers gained remote device selection over RPC. With llama.cpp 1.1.1 and GGML 1.2.0 in 0.4.10, direct decision-batch callers now assign explicit pooling spans and attention scopes. [Migration guide](#migrating-decision-batches)
+
+[Full comparison since 0.4.9](https://github.com/JamePeng/llama-cpp-python/compare/eee0c2e7c3de0a450190236ddf83b37bfca11d38...03d19990fc556f95a08c9315c61488ee66aac99a)
+
 ## [0.4.9] Inkling 2 Mini Image Chat with DFlash2 or DSpark and Python Inference Migration to `llama_batch_ext`
 
 - Inkling 2 Mini image chat with DFlash2 and DSpark
