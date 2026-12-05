@@ -1548,6 +1548,8 @@ For Qwen4-35B-A3B image chat, pass the split n-gram embedding table (PLE) in
 `model_shards` and the vision projector in `mmproj_path`. The
 [Qwen4 vision example](examples/vision_qwen4/README.md) includes a runnable
 image prompt, optional external MTP, and measured RTX 5090 settings.
+The [Streamlit chat](examples/qwen4_mtmd_chat/README.md) supports
+multi-turn image and video questions, M4S uploads and per-reply thinking controls.
 
 For Inkling 2 Mini image chat, load the target GGUF with its matching vision
 projector and leave `chat_format` unset to use the embedded template. For a

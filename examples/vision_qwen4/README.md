@@ -1,8 +1,8 @@
 # Qwen4-35B-A3B image chat
 
-Ask Qwen4 a question about a local PNG, JPEG or WebP image. The example uses
-`GenericMTMDChatHandler` with the chat template embedded in the target GGUF.
-It sends the image and question in one user message and disables thinking.
+This command-line example sends one image and question with thinking disabled,
+using the template embedded in the target GGUF. For multi-turn conversations
+with text, images or video, use the [Streamlit chat](../qwen4_mtmd_chat/README.md).
 
 ## Prepare the weights
 

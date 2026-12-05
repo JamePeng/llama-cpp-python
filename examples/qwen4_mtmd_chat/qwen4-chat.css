@@ -1,0 +1,120 @@
+/* Adapt the chat layout to the active Streamlit theme. */
+:root {
+    --q-ink: var(--st-text-color, #242c29);
+    --q-faint: color-mix(in srgb, var(--q-ink) 68%, var(--st-background-color, white));
+    --q-line: color-mix(in srgb, var(--q-ink) 16%, transparent);
+    --q-green: #397464;
+    --q-reading: 58rem;
+}
+
+.q-brand, .q-author, .q-bar, .q-bar span {
+    display: flex;
+    align-items: center;
+}
+.q-mark {
+    display: inline-block;
+    width: 1.8rem;
+    aspect-ratio: 1;
+    flex: none;
+    color: var(--q-green);
+    background: repeating-conic-gradient(from 9deg, currentColor 0 12deg, transparent 12deg 30deg);
+    border-radius: 50%;
+    position: relative;
+}
+.q-mark::after {
+    content: "";
+    position: absolute;
+    inset: 33%;
+    background: currentColor;
+    border-radius: 50%;
+}
+.q-brand {
+    gap: .5rem;
+    font: 650 1.85rem/1.2 "Georgia", serif;
+    letter-spacing: -.055em;
+    margin: .3rem 0 1.3rem;
+}
+.q-brand span {
+    margin-left: .4rem;
+    border-left: 1px solid var(--q-line);
+    padding-left: .7rem;
+    font: 500 .79rem/1.3 system-ui, sans-serif;
+    letter-spacing: .04em;
+    color: var(--q-faint);
+}
+.st-key-qwen_settings {
+    border-block: 1px solid var(--q-line);
+    padding: 1.4rem 0;
+    margin-top: 1.1rem;
+}
+.q-label {
+    font: 600 .78rem/1.4 system-ui, sans-serif;
+    letter-spacing: .12em;
+    color: var(--q-faint);
+    margin: 0;
+}
+.q-spec {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: .7rem .5rem;
+    align-items: baseline;
+    margin: .4rem 0 0;
+    padding: 0;
+    font-size: .8rem;
+}
+.q-spec dt, .q-credit { color: var(--q-faint); }
+.q-spec dd { text-align: right; margin: 0; font-variant-numeric: tabular-nums; }
+.q-credit { font-size: .77rem; line-height: 1.65; }
+.q-credit a { color: inherit; text-underline-offset: .2em; }
+.q-bar {
+    justify-content: space-between;
+    border-bottom: 1px solid var(--q-line);
+    padding: .3rem 0 .95rem;
+    color: var(--q-faint);
+    font-size: .82rem;
+}
+.q-bar span { gap: .5rem; }
+.q-bar i { width: .5rem; height: .5rem; border-radius: 50%; background: #588574; }
+.q-welcome {
+    text-align: center;
+    padding-top: clamp(2rem, 14vh, 10rem);
+}
+.q-welcome .q-mark { width: 3.75rem; }
+.q-welcome h1 {
+    font: 600 clamp(2.1rem, 4.6vw, 3.6rem)/1.24 Georgia, serif;
+    letter-spacing: -.045em;
+    margin: 1.05rem 0 .75rem;
+}
+.q-welcome p { color: var(--q-faint); margin: 0; font-size: .96rem; }
+.st-key-qwen_start_input { max-width: 43rem; margin-inline: auto; }
+.st-key-prompt {
+    border-radius: 1.15rem;
+    box-shadow: 0 5px 24px #182b2112;
+}
+.st-key-qwen_transcript, [data-testid="stBottomBlockContainer"] .st-key-prompt {
+    max-width: var(--q-reading);
+    margin-inline: auto;
+}
+.st-key-qwen_transcript { gap: 1.8rem; }
+.st-key-qwen_transcript [class*="st-key-qwen_user_"] {
+    width: fit-content;
+    max-width: min(90%, 46rem);
+    align-self: flex-end;
+    background: color-mix(in srgb, #599478 12%, var(--st-background-color, white));
+    padding: .85rem 1.1rem;
+    border-radius: 1.15rem 1.15rem .3rem 1.15rem;
+    overflow-wrap: anywhere;
+}
+.st-key-qwen_transcript img {
+    max-height: min(48vh, 30rem);
+    object-fit: contain;
+    object-position: left center;
+    border-radius: .6rem;
+}
+.q-author { gap: .5rem; font-weight: 650; font-size: .92rem; }
+.q-author .q-mark { width: 1.35rem; }
+@media (max-width: 640px) {
+    .q-welcome { padding-top: 10vh; }
+    .q-welcome .q-mark { width: 3rem; }
+    .st-key-qwen_transcript [class*="st-key-qwen_user_"] { max-width: 96%; }
+}
