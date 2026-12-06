@@ -5,7 +5,7 @@ source_files:
   - README.md
   - vendor/llama.cpp/docs/build.md
   - vendor/llama.cpp/docs/backend/
-last_updated: 2026-10-13
+last_updated: 2026-12-06
 author: JamePeng
 version_target: "latest"
 ---
@@ -21,6 +21,13 @@ without hardware acceleration.
 and installs them inside the Python package. The exact build depends on your
 Python version, compiler, CMake version, operating system, and selected
 `llama.cpp` backend.
+
+The requirements below apply to source installs. Prebuilt wheel availability
+depends on the Python version, platform, and backend of each published asset.
+For example, the Windows and Ubuntu `cu132` workflows build with CUDA 13.2.1
+and package wheels for Python 3.10–3.14. Check the
+[GitHub releases](https://github.com/JamePeng/llama-cpp-python/releases) for
+available wheels.
 
 For most users, the safest installation path is:
 
@@ -181,7 +188,7 @@ build. These options are useful across many backends.
 |---|---|---|
 | `CMAKE_BUILD_TYPE` | `Release`, `Debug` | Selects build type for single-config generators such as Ninja or Unix Makefiles. Release is the normal install choice. |
 | `GGML_NATIVE` | `ON`, `OFF` | Controls whether ggml builds for the current host CPU/GPU. Use `OFF` for more portable wheels; use `ON` for local machine-specific optimization. |
-| `BUILD_SHARED_LIBS` | `ON`, `OFF` | Controls shared versus static native libraries. The Python package normally installs shared runtime libraries. |
+| `BUILD_SHARED_LIBS` | `ON` for Python | The Python build sets this to `ON` and installs shared libraries for the ctypes bindings. For a static library, configure `vendor/llama.cpp` as a standalone CMake project. |
 | `GGML_BACKEND_DL` | `ON`, `OFF` | Builds backend libraries so they can be loaded dynamically at runtime. Requires `BUILD_SHARED_LIBS=ON`. |
 | `GGML_RPC` | `ON`, `OFF` | Builds the RPC backend so Python can register remote ggml devices. A compatible `ggml-rpc-server` is required separately. |
 | `GGML_CPU_ALL_VARIANTS` | `ON`, `OFF` | Builds multiple CPU backend variants for x86 feature sets. Requires `GGML_BACKEND_DL=ON` and is useful for portable x64 wheels. |
@@ -333,10 +340,74 @@ Runtime variables that may matter after installation:
 | `GGML_CUDA_CUBLAS_COMPUTE_TYPE` | Overrides the cuBLAS compute type. Supported values are `auto`, `f16`, `fp16`, `bf16`, `f32`, and `fp32`. |
 | `GGML_CUDA_PDL` | Runtime PDL switch when support was compiled automatically. Unset enables supported launches; `0` disables them. |
 
-CUDA build-time tuning also includes `GGML_CUDA_FORCE_MMQ`,
-`GGML_CUDA_FORCE_CUBLAS`, and `GGML_CUDA_FA_QUANTS`. The last option controls
-which K/V type combinations compile Flash Attention kernels; combinations not
-included fall back to the compiled `f16-f16` path with a warning.
+CUDA build-time tuning also includes `GGML_CUDA_FORCE_MMQ` and
+`GGML_CUDA_FORCE_CUBLAS`.
+
+### Flash Attention K/V Combinations
+
+| CMake option | Supported values | llama.cpp default | Project CUDA wheel builds |
+|---|---|---|---|
+| `GGML_CUDA` | `ON` enables the CUDA backend, `OFF` disables it | **`OFF`** | Explicitly set to **`ON`**. |
+| `GGML_CUDA_FA` | `ON` enables CUDA Flash Attention, `OFF` disables it | **`ON`** | Inherits **`ON`**. |
+| `GGML_CUDA_FA_QUANTS` | `all` builds all 64 ordered K/V pairs. A comma- or semicolon-separated list selects individual `K-type-V-type` pairs. | **Five pairs**, listed below | Inherits the **five default pairs**. |
+
+The five pairs compiled by default are `q4_0-q4_0`, `q8_0-q8_0`, `f16-f16`,
+`bf16-bf16`, and `f8_e4m3-f8_e4m3`. The other 59 pairs get specialized vector
+kernels when selected through a custom list or `all`.
+
+K and V each support `f16`, `bf16`, `f8_e4m3`, `q4_0`, `q4_1`, `q5_0`,
+`q5_1`, and `q8_0`.
+
+Prebuilt CUDA wheels ship with the default pairs listed above. If your local
+workload uses a specific K/V cache quantization pair outside that set,
+[clone the repository recursively](#install-from-a-local-clone) and build
+from source with that pair in `GGML_CUDA_FA_QUANTS`. A custom list lets you
+compile the kernels your workload needs and keep the build focused on those
+pairs. Use `all` if you need every supported pair.
+
+Building all 64 pairs across the GPU architectures targeted by the release
+wheels adds substantial compilation time. GitHub-hosted runners terminate a
+job when it reaches the six-hour execution limit, which can cause a full CUDA
+build to fail before it produces a wheel. See the
+[GitHub Actions job limits](https://docs.github.com/en/actions/reference/limits#existing-system-limits).
+
+The wheel workflows compile the native libraries once per platform and CUDA
+toolkit version. The Python version matrix reuses that build to package each
+wheel and verify its installation and import in its own environment. Reusing
+the libraries saves the time spent recompiling CUDA for every Python version.
+The native build still runs within a single job, so the default pairs help
+keep it within the runner's time limit.
+
+To build all K/V pairs from source, run the following commands from the root
+of your local `llama-cpp-python` clone with the CUDA Toolkit available.
+
+On Linux:
+
+```bash
+CMAKE_ARGS="-DGGML_CUDA=ON -DGGML_CUDA_FA=ON -DGGML_CUDA_FA_QUANTS=all" \
+  python -m pip install --force-reinstall --no-cache-dir .
+```
+
+On Windows PowerShell:
+
+```powershell
+$env:CMAKE_ARGS = '-DGGML_CUDA=ON -DGGML_CUDA_FA=ON -DGGML_CUDA_FA_QUANTS=all'
+python -m pip install --force-reinstall --no-cache-dir .
+```
+
+A custom list replaces the defaults, with `f16-f16` always included. Pairs
+use `K-type-V-type` order, so `q8_0-q4_0` and `q4_0-q8_0` are distinct.
+Use commas or semicolons to separate pairs. For example, to retain the
+defaults and add K=`q8_0`, V=`q4_0` in PowerShell:
+
+```powershell
+$env:CMAKE_ARGS = '-DGGML_CUDA=ON -DGGML_CUDA_FA_QUANTS=q4_0-q4_0,q8_0-q8_0,f16-f16,bf16-bf16,f8_e4m3-f8_e4m3,q8_0-q4_0'
+python -m pip install --force-reinstall --no-cache-dir .
+```
+
+Run this from the Python repository root. When the runtime selects the vector
+path and the requested pair is missing, ggml warns and converts K and V to
+`f16` for the calculation, which can reduce performance.
 
 ---
 
@@ -466,13 +537,11 @@ Runtime variables:
 |---|---|
 | `GGML_OPENVINO_DEVICE` | Selects `CPU`, `GPU`, `NPU`, or a specific GPU such as `GPU.0`. Defaults to CPU when unset; an unavailable requested device is an error, with no CPU fallback. |
 | `GGML_OPENVINO_CACHE_DIR` | Directory for OpenVINO's plugin cache; on NPU, sets `NPUW_CACHE_DIR`. |
-| `GGML_OPENVINO_STATEFUL_EXECUTION` | Optional stateful KV/recurrent-cache execution for single-slot CPU/GPU workloads, default `0`. NPU uses stateless execution. |
 | `GGML_OPENVINO_PREFILL_CHUNK_SIZE` | Controls NPU prefill chunk size. |
 | `GGML_OPENVINO_PROFILING` | Enables OpenVINO profiling. |
 
 Important limitations from the upstream OpenVINO backend docs:
 
-- Stateful execution is optional on CPU/GPU. Context shifting requires stateless execution because stateful KV memory is owned by the OpenVINO model.
 - NPU runs may fail when context size is too large. Keep context size small for NPU workflows.
 - Embedding and reranking support is limited and device/model-dependent; the current vendor lists `llama-embedding` among supported tools. Unsupported operations or shapes can still fail during translation.
 - Some benchmark workflows require Flash Attention enabled in the llama.cpp tool layer; in Python, verify behavior against your target model and backend.
@@ -578,17 +647,60 @@ prefix, pass that location through `CMAKE_PREFIX_PATH`.
 
 ## CANN
 
-CANN is the Ascend NPU backend. It requires Ascend drivers and the CANN toolkit
-before building.
+CANN is the Ascend NPU backend for Linux on x86-64 and arm64. Install a
+compatible Ascend driver, CANN Toolkit, and operator package for your chip.
+See the [vendored CANN guide](../../vendor/llama.cpp/docs/backend/CANN.md#linux)
+for the installation steps.
+
+### Set up the Toolkit environment
+
+Run the Toolkit environment script in the shell you will use to build and run
+the package. Adjust the path to match your installation.
+
+```bash
+source /usr/local/Ascend/cann/set_env.sh
+npu-smi info
+```
+
+The script sets `ASCEND_TOOLKIT_HOME` and the runtime library search path.
+`npu-smi info` checks that the driver can see the NPU.
+
+### Build options
+
+| CMake option | Default | Usage |
+|---|---|---|
+| `GGML_CANN` | Unset (disabled) | Set `ON` to build the CANN backend. |
+| `CANN_INSTALL_DIR` | Uses `ASCEND_TOOLKIT_HOME` when unset | Set this to the Toolkit root if CMake cannot find the Toolkit or you need a specific installation. |
+| `SOC_TYPE` | Auto-detected using `npu-smi info` | Set the target chip explicitly if detection fails, for example `Ascend910B` or `Ascend310P`. |
+| `USE_ACL_GRAPH` | `OFF` | Set `ON` to compile ACL Graph support on compatible chips. Keep it `OFF` on 310P. |
 
 ```bash
 CMAKE_ARGS="-DGGML_CANN=ON -DCMAKE_BUILD_TYPE=Release" \
   python -m pip install "llama-cpp-python @ git+https://github.com/JamePeng/llama-cpp-python.git"
 ```
 
-The upstream CANN documentation focuses on Linux and Ascend devices such as
-Atlas 300I A2 and Atlas 300I Duo. Supported model families and data types vary
-by device generation.
+If CMake cannot detect the SoC, add `SOC_TYPE` to `CMAKE_ARGS`. For example,
+from the root of a local clone targeting an Ascend 310P:
+
+```bash
+CMAKE_ARGS="-DGGML_CANN=ON -DSOC_TYPE=Ascend310P -DUSE_ACL_GRAPH=OFF" \
+  python -m pip install --force-reinstall --no-cache-dir .
+```
+
+Use `-DSOC_TYPE=Ascend910B` for a 910B target. If the Toolkit path also
+needs to be set explicitly, add `-DCANN_INSTALL_DIR=/path/to/toolkit`.
+
+### Ascend 310P limitations
+
+On 310P, CMake rejects `USE_ACL_GRAPH=ON`. The runtime variable
+`GGML_CANN_ACL_GRAPH` controls graph execution in builds that already include
+ACL Graph support.
+
+Use an FP16 GGUF model to verify NPU inference on 310P. BF16 is unsupported.
+Q4_0 and Q8_0 have partial support for data conversion and buffers, and Q8_0
+also supports `GET_ROWS`. The 310P backend lacks quantized `MUL_MAT` and
+`MUL_MAT_ID` for both types, so those paths do not provide full quantized
+model offload. See the [vendored CANN data type table](../../vendor/llama.cpp/docs/backend/CANN.md#datatype-supports).
 
 ---
 
@@ -657,16 +769,45 @@ ggml-cpu-alderlake
 ggml-cpu-zen4
 ```
 
-On Windows, dynamic CPU backend DLLs may also need the LLVM OpenMP runtime
-next to them:
-
-```text
-libomp140.x86_64.dll
-```
+The available variants depend on the compiler. For example, vendor skips
+`cooperlake`, `sapphirerapids`, and `zen4` with MSVC. Use the Windows
+LLVM/Clang toolchain used by the wheel workflows to build those variants.
 
 Based on the current top-level `CMakeLists.txt`, this project installs many
 `llama`, `ggml`, CPU-variant, accelerator backend, and `mtmd` targets into the
 Python package runtime directory when those targets are available.
+
+### Windows OpenMP
+
+For an MSVC build, prefer the OpenMP runtime supplied by the same Visual
+Studio toolset used to compile the backend. Check the DLL dependencies of
+the resulting backend to confirm which runtime it links against. The wheel's
+`libomp140.x86_64.dll` is the LLVM OpenMP runtime supplied by Visual Studio
+VC143 and is used by backends linked against that runtime.
+
+The Python package's CMake build looks for this DLL in the following order:
+
+1. The file specified by the `LLAMA_CPP_OPENMP_RUNTIME_DLL` CMake option.
+2. The Visual Studio 2022 VC143 LLVM OpenMP runtime in the supported
+   Enterprise and Build Tools paths.
+3. `C:/Windows/System32/libomp140.x86_64.dll` as a fallback.
+
+The build copies the selected DLL into `llama_cpp/lib` alongside the backend
+DLLs. Python preloads it from that directory before loading ggml. If several
+OpenMP runtimes are installed locally, prefer an LLVM/Clang build in a clean
+environment and explicitly select the matching Visual Studio LLVM OpenMP DLL
+with `-DLLAMA_CPP_OPENMP_RUNTIME_DLL=<full path to libomp140.x86_64.dll>`
+to avoid relying on runtime discovery order.
+
+For a standalone vendor build with Clang on Windows, `GGML_OPENMP_FETCH=ON`
+downloads LLVM OpenMP and installs `libomp.dll` and its license into the
+native runtime directory. In a Python build, that vendor install rule targets
+`llama_cpp/bin`. The Python loader only preloads
+`llama_cpp/lib/libomp140.x86_64.dll` and does not add `llama_cpp/bin` to its
+DLL search path. A backend linked against `libomp.dll` therefore needs Windows
+to find that DLL through another search location. Keep `GGML_OPENMP_FETCH`
+disabled for Python wheels unless DLL packaging and loading are adapted for
+that runtime.
 
 ---
 
@@ -794,7 +935,7 @@ the ctypes declarations in `llama_cpp/llama_cpp.py` may also need to be updated.
 | CUDA build targets the wrong GPU generation | Native architecture detection picked the build machine GPU, or `nvcc` could not detect it. | Use `-DGGML_NATIVE=OFF` for portability or set `-DCMAKE_CUDA_ARCHITECTURES=...` explicitly. |
 | Native library fails to load on Windows | Required DLLs are missing from `PATH` or `llama_cpp/lib`. | Check `llama_cpp/lib` for `llama.dll`, `ggml*.dll`, backend DLLs, and runtime DLLs such as OpenMP or CUDA dependencies. |
 | GPU is not used at runtime | The package was built without that backend or `n_gpu_layers` is `0`. | Rebuild with the correct CMake backend flag and set `n_gpu_layers` to a positive value or `-1`. |
-| OpenVINO GPU or NPU behaves unexpectedly | Runtime device selection, execution mode, or context size is unsuitable. | Check `GGML_OPENVINO_DEVICE`; use stateful CPU/GPU execution only when compatible with the workload, and reduce context size for NPU. |
+| OpenVINO GPU or NPU behaves unexpectedly | Runtime device selection or context size is unsuitable. | Check `GGML_OPENVINO_DEVICE` and reduce context size for NPU. |
 | SYCL device is not selected | oneAPI environment or device selector is missing. | Source oneAPI setup and set `ONEAPI_DEVICE_SELECTOR` for the intended device. |
 | Submodule files are missing | Repository was cloned without `--recursive`. | Run `git submodule update --init --recursive`. |
 
