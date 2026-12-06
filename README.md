@@ -135,9 +135,9 @@ $env:CMAKE_ARGS = "-DGGML_BLAS=ON -DGGML_BLAS_VENDOR=OpenBLAS"
 pip install "llama-cpp-python @ git+https://github.com/JamePeng/llama-cpp-python.git"
 ```
 
-```command prompt
-# Windows command prompt
-set CMAKE_ARGS = "-DGGML_BLAS=ON -DGGML_BLAS_VENDOR=OpenBLAS"
+```cmd
+rem Windows Command Prompt
+set "CMAKE_ARGS=-DGGML_BLAS=ON -DGGML_BLAS_VENDOR=OpenBLAS"
 pip install "llama-cpp-python @ git+https://github.com/JamePeng/llama-cpp-python.git"
 ```
 </details>
@@ -199,11 +199,15 @@ is not included). The bundled backend compiles PDL support automatically when
 the CUDA toolchain supports it. `GGML_CUDA_PDL=0` disables it at runtime;
 leaving the variable unset enables it when the selected kernel supports PDL.
 
+CUDA wheels use the bundled llama.cpp defaults for Flash Attention K/V cache
+types. For the default pairs, `GGML_CUDA_FA_QUANTS=all`, and custom local
+builds, see the [CUDA Flash Attention build guide](docs/wiki/install.md#flash-attention-kv-combinations).
+
 **Pre-built Wheel (New)**
 
 It is also possible to install a pre-built wheel with CUDA support. Make sure your system meets the following requirements:
 
-- CUDA version: 12.4, 12.6, 12.8, or 13.1
+- CUDA wheel variants: 12.4, 12.6, 12.8, 13.0, 13.1, and 13.2
 - Python version: 3.10, 3.11, 3.12, 3.13, or 3.14
 - Starting with `0.3.39-preview`, Windows and Linux x64 wheels are built with `GGML_BACKEND_DL` and `GGML_CPU_ALL_VARIANTS`.
 
@@ -326,8 +330,12 @@ pip install "llama-cpp-python @ git+https://github.com/JamePeng/llama-cpp-python
 It is also possible to install a pre-built wheel with Metal support. As long as your system meets some requirements:
 
 - CPU Arch: arm64
-- MacOS Version is 11.0 or later
+- macOS 13.3 or later for the current builds
 - Python Version is 3.10, 3.11, 3.12, 3.13 or 3.14
+
+The `v0.4.10` Metal release has wheel filenames tagged `macosx_11_0_arm64`.
+The bundled dylibs in the CPython 3.10 wheel declare macOS 13.3 as their
+minimum deployment version, which matches the current build configuration.
 
 Check the releases page:
 https://github.com/JamePeng/llama-cpp-python/releases
@@ -380,7 +388,7 @@ https://github.com/JamePeng/llama-cpp-python/releases
     $env:HIP_CLANG_PATH    = "$ROCM_DEVEL\lib\llvm\bin"
 
     $R = $ROCM_DEVEL -replace '\\', '/'
-    $env:CMAKE_ARGS = "-DGGML_HIP=ON -DGGML_HIPBLAS=on -DGPU_TARGETS=gfx1200 -DCMAKE_HIP_ARCHITECTURES=gfx1200 -DCMAKE_C_COMPILER=`"$R/lib/llvm/bin/clang.exe`" -DCMAKE_CXX_COMPILER=`"$R/lib/llvm/bin/clang++.exe`" -DHIP_LIBRARIES=`"$R/lib/amdhip64.lib`" -DCMAKE_PREFIX_PATH=`"$R`""
+    $env:CMAKE_ARGS = "-DGGML_HIP=ON -DGPU_TARGETS=gfx1200 -DCMAKE_HIP_ARCHITECTURES=gfx1200 -DCMAKE_C_COMPILER=`"$R/lib/llvm/bin/clang.exe`" -DCMAKE_CXX_COMPILER=`"$R/lib/llvm/bin/clang++.exe`" -DHIP_LIBRARIES=`"$R/lib/amdhip64.lib`" -DCMAKE_PREFIX_PATH=`"$R`""
 
     pip install "llama-cpp-python @ git+https://github.com/JamePeng/llama-cpp-python.git" --no-cache-dir
     ```
@@ -450,6 +458,16 @@ CMAKE_ARGS="-DGGML_SYCL=on -DCMAKE_C_COMPILER=icx -DCMAKE_CXX_COMPILER=icpx" pip
 # Option 2: Use FP16
 CMAKE_ARGS="-DGGML_SYCL=on -DCMAKE_C_COMPILER=icx -DCMAKE_CXX_COMPILER=icpx -DGGML_SYCL_F16=ON" pip install "llama-cpp-python @ git+https://github.com/JamePeng/llama-cpp-python.git"
 ```
+</details>
+
+<details>
+<summary>CANN (Ascend NPU)</summary>
+
+On Linux x86-64 or arm64, install the Ascend driver and the CANN Toolkit for
+your chip, then enable `GGML_CANN=ON` for a source build. See the
+[CANN installation guide](docs/wiki/install.md#cann) for Toolkit setup,
+`SOC_TYPE`, and Ascend 310P limits.
+
 </details>
 
 <details>
@@ -583,13 +601,12 @@ ggml_backend_load_all_from_path()
 
 For full x64 CPU variant coverage, `LLVM/Clang` is recommended. `MSVC` may skip some variants such as `zen4`, `cooperlake`, or `sapphirerapids`.
 
-If `GGML_OPENMP=ON` is used, the LLVM OpenMP runtime must also be packaged next to the backend DLLs:
-
-```text
-libomp140.x86_64.dll
-```
-
-Without this file, `ggml-cpu-*.dll` may fail to load dynamically at runtime.
+Use the OpenMP runtime that matches the compiler and the backend's DLL
+dependencies. When a backend links against Visual Studio's LLVM OpenMP
+runtime, the Python build places `libomp140.x86_64.dll` in `llama_cpp/lib`
+when it finds the file, and Python preloads it from there. See the
+[Windows OpenMP guide](docs/wiki/install.md#windows-openmp) for runtime
+selection and the standalone vendor `libomp.dll` setup.
 
 ### Wheel packaging checklist
 
@@ -614,12 +631,20 @@ To upgrade and rebuild `llama-cpp-python` add `--upgrade --force-reinstall --no-
 The low-level API exposes direct [`ctypes`](https://docs.python.org/3/library/ctypes.html)
 bindings for the current native APIs:
 
-- [`llama_cpp/llama_cpp.py`](llama_cpp/llama_cpp.py) mirrors
-  [`llama.h`](vendor/llama.cpp/include/llama.h).
+- [`llama_cpp/llama_cpp.py`](llama_cpp/llama_cpp.py) binds the public C API in
+  [`llama.h`](vendor/llama.cpp/include/llama.h) and selected APIs from the
+  experimental [`llama-ext.h`](vendor/llama.cpp/src/llama-ext.h).
 - [`llama_cpp/mtmd_cpp.py`](llama_cpp/mtmd_cpp.py) mirrors the multimodal
   `mtmd` API.
 - [`llama_cpp/_ggml.py`](llama_cpp/_ggml.py) contains the supported `ggml`
   backend bindings.
+
+Some `llama-ext.h` APIs, such as `llama_arch_all()` and
+`llama_get_memory_breakdown()`, have no direct ctypes binding. Their signatures
+use C++ types such as `std::vector`, `std::string`, or `std::map` and require
+a C++ bridge that exposes a C-compatible interface. See the
+[binding limitations](docs/wiki/modules/LlamaCppBindings.md#apis-requiring-a-c-bridge)
+for the affected APIs.
 
 The current source targets the bundled llama.cpp 1.0 API cleanup. Rebuild all
 native libraries together; deprecated model, vocabulary, and state exports have
@@ -885,7 +910,7 @@ response = llm.create_chat_completion(
 
 ---
 
-##  Sampling Configuration & Usage (LlamaSamplingParams)
+## Sampling Configuration & Usage (LlamaSamplingParams)
 
 Configure sampling per request through `Llama.generate()`, `create_completion()`,
 or `__call__()`. Completion and chat methods use `temperature`; `generate()` and
@@ -896,17 +921,22 @@ not an argument to the `Llama` constructor. See the
 [sampling reference](docs/wiki/core/Llama.md#sampling-parameters-and-precedence)
 for parameter mappings and mode precedence.
 
-### Core Sampling Parameters
+<details>
+<summary>Core sampling parameters</summary>
 
-These are the most common parameters used to control the randomness and focus of the model's output.
+| Parameter | Type | Default | Effect |
+| --- | --- | --- | --- |
+| `temperature` / `temp` | `float` | `0.8` for text, `0.2` for chat | Higher values spread probability over more tokens. In ordinary sampling with dynamic temperature disabled, `<= 0.0` selects the maximum remaining logit. |
+| `top_k` | `int` | `40` | Keeps the K most probable tokens. Use `<= 0` to allow the full vocabulary. |
+| `top_p` | `float` | `0.95` | Limits selection by cumulative probability. Use `1.0` to disable it. |
+| `min_p` | `float` | `0.05` | Drops tokens whose probability is below this fraction of the highest probability. Use `0.0` to disable it. |
+| `typical_p` | `float` | `1.0` | Filters tokens by how closely their surprisal matches the distribution's entropy. Use `1.0` to disable it. |
+| `min_keep` | `int` | `0` | Sets a minimum candidate count for top-p, min-p, typical-p, and XTC. With `0`, those filters use their normal behavior. |
 
-* **`temperature`** (`float`, default: `0.80`): Controls randomness. Higher values spread probability over more tokens. In ordinary sampling with dynamic temperature disabled, `<= 0.0` selects the maximum remaining logit.
-* **`top_k`** (`int`, default: `40`): Limits the next token selection to the K most probable tokens. Set to `<= 0` to use the full vocabulary size.
-* **`top_p`** (`float`, default: `0.95`): Nucleus sampling. Limits selection to a cumulative probability of P. Set to `1.0` to disable.
-* **`min_p`** (`float`, default: `0.05`): Minimum P sampling. Drops tokens with a probability less than `min_p` relative to the most likely token. Set to `0.0` to disable.
-* **`typical_p`** (`float`, default: `1.0`): Locally typical sampling. Adjusts probabilities based on the entropy of the distribution. Set to `1.0` to disable.
-* **`min_keep`** (`int`, default: `0`): Minimum candidate count for top-p, min-p, typical-p, and XTC filters. `0` adds no explicit minimum; it does not disable the filters.
+</details>
 
+<details>
+<summary>Advanced samplers and Mirostat</summary>
 
 ### Advanced & Experimental Samplers
 
@@ -940,9 +970,13 @@ standard/DRY penalties, matching the native common sampler. User logit biases,
 model suppression, Python logits processors, grammar, and reasoning-budget
 constraints remain active.
 
-### Repetition Penalties
+</details>
 
-* **Standard Penalties**:
+<details>
+<summary>Repetition penalties and DRY</summary>
+
+**Standard penalties**
+
 * **`repeat_penalty`** (`float`, default: `1.0`): General penalty for repeated tokens. `1.0` = disabled.
 * **`frequency_penalty`** (`float`, default: `0.0`): Penalty proportional to token frequency in the recent accepted-token history.
 * **`present_penalty`** (`float`, default: `0.0`): Flat penalty for tokens appearing in that history.
@@ -950,7 +984,8 @@ constraints remain active.
 * **`penalty_last_n`** (`int`, default: `64`): The number of recent tokens to consider for standard penalties. `0` = disabled, `-1` = full context size.
 
 
-* **DRY (Don't Repeat Yourself)**: An advanced exponential penalty specifically designed to break exact repeating sequences.
+**DRY (Don't Repeat Yourself)** applies an exponential penalty to exact repeating sequences.
+
 * **`dry_multiplier`** (`float`, default: `0.0`): The multiplier for the penalty. `0.0` disables DRY.
 * **`dry_base`** (`float`, default: `1.75`): The base value for the exponential penalty.
 * **`dry_allowed_length`** (`int`, default: `2`): Sequences extending beyond this length receive the penalty.
@@ -970,7 +1005,10 @@ Low-level callers must pass the vocabulary size as the first argument to
 penalty_freq, penalty_present)`. The raw penalties and DRY APIs treat negative
 history lengths as zero; they do not resolve the Python `-1` context sentinel.
 
-### Constraints & Callbacks
+</details>
+
+<details>
+<summary>Constraints and callbacks</summary>
 
 * **`logit_bias`** (`Dict[int, float]`, optional): Manually boost or penalize specific token IDs.
 * **`grammar`** (`LlamaGrammar`, optional): Force the model to generate text matching a specific BNF-like grammar (e.g., valid JSON).
@@ -978,7 +1016,10 @@ history lengths as zero; they do not resolve the Python `-1` context sentinel.
 * **`stopping_criteria`** (`StoppingCriteriaList`, optional): Custom Python callbacks to halt generation based on the current sequence or scores.
 
 
-### Reasoning Budget (First Reasoning Block)
+</details>
+
+<details>
+<summary>Reasoning budget and model-specific examples</summary>
 
 `llama-cpp-python` provides a generic reasoning-budget sampler for models that expose their thinking content with visible start/end tags. It controls only the **first visible reasoning block** in the generated output. After that block naturally ends or is forcibly closed, the sampler switches to passthrough mode and later reasoning tags are ignored.
 
@@ -1054,7 +1095,10 @@ response = llm.create_chat_completion(
 
 When `verbose=True`, high-level reasoning-budget transitions are printed to stderr, such as initialization, start-tag detection, budget exhaustion, forced ending, and final passthrough.
 
-### 🛠️ Usage Example
+</details>
+
+<details>
+<summary>Usage example</summary>
 
 You can pass these parameters directly when calling the model to generate text.
 
@@ -1084,6 +1128,8 @@ response = model.create_completion(
 print(response["choices"][0]["text"])
 
 ```
+
+</details>
 
 ---
 
@@ -2880,7 +2926,7 @@ My GitHub Actions workflow is configured to compile against multiple supported C
 
 For example:
 
-- **CUDA 13.1 and CUDA 12.8:** currently target architectures from SM75 (Turing) up to SM120a / SM121a (Blackwell generation, depending on CUDA support).
+- **CUDA 13.0–13.2 and CUDA 12.8:** target architectures from SM75 (Turing) through Blackwell, with the exact targets depending on the Toolkit and workflow.
 - **CUDA 12.4 and CUDA 12.6:** currently target architectures from SM70 (Volta) up to SM90 (Hopper).
 
 Libraries from other authors are often smaller because they may only compile for a single architecture, such as RTX 30 series (`SM86`) or RTX 40 series (`SM89`). To maximize compatibility, these wheels include CUDA kernels for a wider range of GPUs. You only need to choose the wheel that matches your installed CUDA version.
@@ -2895,16 +2941,32 @@ Libraries from other authors are often smaller because they may only compile for
 
 * 2. Regarding AMD and Intel graphics cards, AMD can use ROCm as the primary backend, while Intel's Sycl will encounter some compilation difficulties. I consistently recommend using the Vulkan backend for these two types of graphics cards for greater efficiency and stability, because the upstream `llama.cpp` Vulkan backend is actively maintained by many developers, generally allowing you to enjoy new feature optimizations and bug fixes earlier and faster.
 
-* 3. If you are using hybrid multimodal model for building ComfyUI nodes or running single-turn API wrappers where you do not need multi-turn state rollbacks, simply initialize your Llama instance with `ctx_checkpoints=0`:
+* 3. For hybrid multimodal models in ComfyUI nodes or single-turn API wrappers
+  that can skip prompt checkpoint restores, set `ctx_checkpoints=0` to avoid
+  exporting Python prompt checkpoints.
 
-        ```python
-        llm = Llama(
-            model_path="./Qwen3.5-VL-9B.gguf",
-            mmproj_path="./mmproj.gguf",
-            n_ctx=4096,
-            ctx_checkpoints=0  # <-- SET THIS TO 0 TO ENABLE ZERO-LATENCY FAST PATH
-        )
-        ```
+  ```python
+  llm = Llama(
+      model_path="./Qwen3.5-VL-9B.gguf",
+      mmproj_path="./mmproj.gguf",
+      n_ctx=4096,
+      ctx_checkpoints=0,
+  )
+  ```
+
+  If you need checkpoint restores and the latest snapshot per sequence is
+  enough, start with `checkpoint_on_device=True` and `ctx_checkpoints=3` or
+  `4` on `Llama`. This caps the number of tracked checkpoint entries across
+  sequences and keeps their tensor data in buffers owned by the native
+  context. Each sequence can restore its latest device snapshot. A new
+  capture replaces the previous one for that sequence.
+
+  To retain several historical snapshots for the same sequence, use
+  `checkpoint_on_device=False` for host storage. Saving and restoring host
+  checkpoints can add request latency while waiting for tensor copies. On a
+  discrete GPU, the cost depends on PCIe bandwidth, host memory bandwidth,
+  and checkpoint size. See
+  [Hybrid checkpoints and cache misses](docs/wiki/features/caching.md#hybrid-checkpoints-and-cache-misses).
 
 
 ### Any suggestions, contributions, and modifications to this package will be directed toward building a user-friendly, efficient, and secure Python library.
