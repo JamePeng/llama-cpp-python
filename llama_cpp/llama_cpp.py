@@ -4324,6 +4324,7 @@ def llama_token_to_piece(
 # /// @param text The char pointer must be large enough to hold the resulting text.
 # /// @return Returns the number of chars/bytes on success, no more than text_len_max.
 # /// @return Returns a negative number on failure - the number of chars/bytes that would have been returned.
+# /// @return Returns INT32_MIN on overflow (e.g., detokenization result size exceeds int32_t limit)
 # /// @param remove_special Allow to remove BOS and EOS tokens if model is configured to do so.
 # /// @param unparse_special If true, special tokens are rendered in the output.
 # LLAMA_API int32_t llama_detokenize(
@@ -4367,6 +4368,10 @@ def llama_detokenize(
         text_len_max: The length of the buffer in bytes.
         remove_special: Allow to remove BOS and EOS tokens if model is configured to do so.
         unparse_special: If true, special tokens are rendered in the output.
+
+    Returns:
+        Bytes written on success, the negated required byte count if the buffer
+        is too small, or INT32_MIN if the required size exceeds INT32_MAX.
     """
     ...
 

@@ -459,6 +459,9 @@ class LlamaModel:
             return b""
 
         n_tokens = len(tokens)
+        int32_max = (1 << 31) - 1
+        if n_tokens > int32_max:
+            raise OverflowError("Token count exceeds int32_t capacity")
         # Convert a Python list to a C int array
         tokens_array = (llama_cpp.llama_token * n_tokens)(*tokens)
 
@@ -467,24 +470,18 @@ class LlamaModel:
         # Observed CJK heavy outputs are about 4.0x - 5.04x,
         # with extreme values ​​even reaching 6.0x, so this avoids most retry cases.
         # In CJK use cases, the call overhead will be reduced by 50% compared to the previous detokenize method.
-        buffer_size = max(64, n_tokens * 5 + 32)
-        buffer = (ctypes.c_char * buffer_size)()
-
-        n_chars = llama_cpp.llama_detokenize(
-            self.vocab, tokens_array, n_tokens, buffer, buffer_size, False, special
-        )
-
-        # If the buffer is insufficient, expand it and retry.
-        if n_chars < 0:
-            buffer_size = -n_chars
-            buffer = (ctypes.c_char * buffer_size)()
+        buffer_size = min(int32_max, max(64, n_tokens * 5 + 32))
+        for _ in range(2):
+            buffer = ctypes.create_string_buffer(buffer_size)
             n_chars = llama_cpp.llama_detokenize(
                 self.vocab, tokens_array, n_tokens, buffer, buffer_size, False, special
             )
-            if n_chars < 0:
-                raise RuntimeError("Failed to detokenize")
-
-        return bytes(buffer[:n_chars])
+            if n_chars >= 0:
+                return buffer[:n_chars]
+            if n_chars == -(1 << 31):
+                raise OverflowError("Detokenization result exceeds int32_t capacity")
+            buffer_size = -n_chars
+        raise RuntimeError("Failed to detokenize")
 
     # Lora
 

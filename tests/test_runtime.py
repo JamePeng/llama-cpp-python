@@ -1636,6 +1636,41 @@ def test_tokenization_overflow_does_not_allocate_retry_buffer(monkeypatch):
     tokenize.assert_called_once()
 
 
+@pytest.mark.parametrize("retry", [False, True])
+def test_detokenize_overflow_does_not_allocate_retry_buffer(monkeypatch, retry):
+    overflow = -(1 << 31)
+    detokenize = Mock(side_effect=[-80, overflow] if retry else [overflow])
+    monkeypatch.setattr(internals.llama_cpp, "llama_detokenize", detokenize)
+    allocations = []
+
+    def allocate(size):
+        assert size <= 80, "Overflow must not become a retry allocation"
+        allocations.append(size)
+        return ctypes.create_string_buffer(size)
+
+    monkeypatch.setattr(internals, "ctypes", SimpleNamespace(create_string_buffer=allocate))
+    with pytest.raises(OverflowError, match="int32_t capacity"):
+        internals.LlamaModel.detokenize(SimpleNamespace(vocab=123), [1])
+    assert allocations == ([64, 80] if retry else [64])
+    assert detokenize.call_count == len(allocations)
+
+
+def test_detokenize_retries_with_required_byte_count(monkeypatch):
+    expected = b"a\0" * 40
+    sizes = []
+
+    def detokenize(vocab, tokens, count, buffer, size, remove_special, unparse_special):
+        sizes.append(size)
+        if size < len(expected):
+            return -len(expected)
+        buffer[:len(expected)] = expected
+        return len(expected)
+
+    monkeypatch.setattr(internals.llama_cpp, "llama_detokenize", detokenize)
+    assert internals.LlamaModel.detokenize(SimpleNamespace(vocab=123), [1]) == expected
+    assert sizes == [64, len(expected)]
+
+
 @pytest.mark.parametrize('kind', ['sequence', 'mixed', 'mrope'])
 def test_legacy_batch_input_validation_and_native_layout(kind):
     with closing(internals.LlamaBatch(n_tokens=3, embd=0 if kind == 'sequence' else 2,
