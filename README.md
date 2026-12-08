@@ -1593,7 +1593,9 @@ Below are the supported multi-modal models and their respective chat handlers (P
 For Qwen4-35B-A3B image chat, pass the split n-gram embedding table (PLE) in
 `model_shards` and the vision projector in `mmproj_path`. The
 [Qwen4 vision example](examples/vision_qwen4/README.md) includes a runnable
-image prompt, optional external MTP, and measured RTX 5090 settings.
+image prompt and measured RTX 5090 settings. For external MTP, update
+`mtp-Q8_0.gguf` with the weights from [Qwen commit `e45bb95`](https://huggingface.co/Qwen/Qwen4-35B-A3B/commit/e45bb9529f2e6c3f4c2c91984926a3e1619f296d) and try a larger draft
+window. See the [draft token comparison](examples/vision_qwen4/README.md#choosing-a-draft-window-for-the-revised-mtp).
 The [Streamlit chat](examples/qwen4_mtmd_chat/README.md) supports
 multi-turn image and video questions, M4S uploads and per-reply thinking controls.
 

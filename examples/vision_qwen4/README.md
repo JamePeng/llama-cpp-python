@@ -35,9 +35,8 @@ byline names **John Noble Wilford**. The example prints the answer, token
 counts and elapsed request time. With MTP enabled, it also reports how many
 draft tokens the target verified and accepted.
 
-Use `--draft-tokens 0` for ordinary decoding, or a positive number for
-external MTP. Append `--draft-tokens 1` to the command above to load the
-fourth GGUF and verify one proposal per step using the same target placement.
+Use `--draft-tokens 0` for ordinary decoding. With the revised external MTP
+weights, start with `--draft-tokens 3` and try `4` on your own prompts.
 The draft inherits the target's physical micro-batch of 128.
 `--n-cpu-moe N` keeps the expert weights of the first N target layers on CPU.
 Larger values free GPU memory for the projector or other applications.
@@ -81,6 +80,29 @@ image budget of 384 tokens. With external MTP, the draft runs on GPU. At
 
 With the example's default 128-token budget, a separate run finished both
 paragraphs in 105 output tokens and 5.492 s.
+
+### Choosing a draft window for the revised MTP
+
+Qwen updated the MTP weights in checkpoint shards 31–33 of 33.
+If you use external MTP, refresh those three shards and re-export
+`mtp-Q8_0.gguf` with `--mtp --outtype q8_0`. You can reuse your target,
+PLE and projector. [Qwen commit `e45bb95` — Update MTP weights (1207)](https://huggingface.co/Qwen/Qwen4-35B-A3B/commit/e45bb9529f2e6c3f4c2c91984926a3e1619f296d)
+
+On the newspaper prompt above, acceptance at two proposals per step rose
+from 72.4% (42/58) in the earlier benchmark to 81.5% (44/54). At three
+proposals it rose from 52.4% (44/84) to 81.0% (51/63). The revised-head
+runs used vendor checkout `aa16847d7`, 11 CPU expert layers and greedy decoding.
+Each row is one fresh process producing the same 72 output tokens.
+
+| Draft tokens per step | Accepted / verified | Acceptance | Sustained decode (tokens/s) |
+| ---: | ---: | ---: | ---: |
+| 2 | 44 / 54 | 81.5% | 75.37 |
+| 3 | 51 / 63 | 81.0% | 80.16 |
+| 4 | 53 / 72 | 73.6% | 82.42 |
+
+In Python, pass `draft_n_max=3` or `draft_n_max=4` to `SpecConfig`.
+Four proposals gave the highest decode throughput
+on this prompt even though a smaller fraction was accepted.
 
 ## CPU MoE placement for short text generation
 
