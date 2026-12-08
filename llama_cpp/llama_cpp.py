@@ -4350,7 +4350,7 @@ def llama_token_to_piece(
 )
 def llama_detokenize(
     vocab: llama_vocab_p,
-    tokens: CtypesArray[llama_token],
+    tokens: Union[CtypesArray[llama_token], llama_token],
     n_tokens: Union[ctypes.c_int, int],
     text: CtypesArray[ctypes.c_char],
     text_len_max: Union[ctypes.c_int, int],
@@ -4362,7 +4362,7 @@ def llama_detokenize(
 
     Args:
         vocab: The model vocab to use for tokenization.
-        tokens: The tokens to convert.
+        tokens: The tokens to convert. A single llama_token scalar is accepted when n_tokens is 1.
         n_tokens: The number of tokens.
         text: Writable character storage, such as ctypes.create_string_buffer(); do not pass immutable bytes.
         text_len_max: The length of the buffer in bytes.

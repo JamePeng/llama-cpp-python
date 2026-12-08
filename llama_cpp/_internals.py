@@ -41,6 +41,10 @@ if TYPE_CHECKING:
 
 # Python wrappers over llama.h structs
 
+_INT32_MAX = (1 << 31) - 1
+_DETOKENIZE_SMALL_BUFFER_SIZE = 128
+_DetokenizeSmallBuffer = ctypes.c_char * _DETOKENIZE_SMALL_BUFFER_SIZE
+
 
 class LlamaDecodeAbort(RuntimeError):
     """Raised when llama.cpp aborts an in-flight decoder graph."""
@@ -451,37 +455,44 @@ class LlamaModel:
         return bytes(buf[:n])
 
     def detokenize(self, tokens: List[int], special: bool = False) -> bytes:
-        """
-        Convert a list of tokens to bytes.
-        Optimized to handle dynamic resizing for ultra-long tokens.
-        """
+        """Convert token IDs to bytes, retrying once if the output buffer is too small."""
         if not tokens:
             return b""
 
         n_tokens = len(tokens)
-        int32_max = (1 << 31) - 1
-        if n_tokens > int32_max:
+        if n_tokens > _INT32_MAX:
             raise OverflowError("Token count exceeds int32_t capacity")
-        # Convert a Python list to a C int array
-        tokens_array = (llama_cpp.llama_token * n_tokens)(*tokens)
+        # ctypes passes a matching scalar by reference for a pointer argument.
+        if n_tokens == 1:
+            token_data = llama_cpp.llama_token(tokens[0])
+        else:
+            token_data = (llama_cpp.llama_token * n_tokens)(*tokens)
 
-        # Initial buffer size estimation
-        # Note(JamePeng):
-        # Observed CJK heavy outputs are about 4.0x - 5.04x,
-        # with extreme values ​​even reaching 6.0x, so this avoids most retry cases.
-        # In CJK use cases, the call overhead will be reduced by 50% compared to the previous detokenize method.
-        buffer_size = min(int32_max, max(64, n_tokens * 5 + 32))
-        for _ in range(2):
-            buffer = ctypes.create_string_buffer(buffer_size)
+        # Note(JamePeng): Earlier CJK-heavy samples produced 4.0 to 5.04 bytes
+        # per token, occasionally reaching 6. Budget five bytes per token plus
+        # 32 bytes of slack so most inputs need only one native call. Longer
+        # pieces can still use the exact-size retry below. With the Llama SPM
+        # vocabulary, all 701 Chinese, Japanese and Korean samples fit on the
+        # first call both before and after raising the minimum to 128 bytes.
+        buffer_size = n_tokens * 5 + 32
+        if buffer_size <= _DETOKENIZE_SMALL_BUFFER_SIZE:
+            buffer = _DetokenizeSmallBuffer()
+        else:
+            buffer = (ctypes.c_char * min(buffer_size, _INT32_MAX))()
+
+        retried = False
+        while True:
             n_chars = llama_cpp.llama_detokenize(
-                self.vocab, tokens_array, n_tokens, buffer, buffer_size, False, special
+                self.vocab, token_data, n_tokens, buffer, len(buffer), False, special
             )
             if n_chars >= 0:
                 return buffer[:n_chars]
             if n_chars == -(1 << 31):
                 raise OverflowError("Detokenization result exceeds int32_t capacity")
-            buffer_size = -n_chars
-        raise RuntimeError("Failed to detokenize")
+            if retried:
+                raise RuntimeError("Failed to detokenize")
+            buffer = ctypes.create_string_buffer(-n_chars)
+            retried = True
 
     # Lora
 

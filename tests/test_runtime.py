@@ -1601,6 +1601,13 @@ def test_llama_cpp_tokenization(vocabulary_model):
             assert llama.detokenize(tokens)[skip:] == text, (text, options)
 
     lib, vocab = internals.llama_cpp, llama._model.vocab
+    for special in (False, True):
+        token = llama.token_eos()
+        output = ctypes.create_string_buffer(128)
+        count = lib.llama_detokenize(vocab, (lib.llama_token * 1)(token), 1,
+                                     output, len(output), False, special)
+        assert count >= 0
+        assert llama.detokenize([token], special=special) == output[:count]
     for text in ("中文🙂 café".encode("utf-8"), b"a\0b"):
         tokens = llama.tokenize(text, add_bos=False)
         assert llama.detokenize(tokens) == text
@@ -1639,36 +1646,46 @@ def test_tokenization_overflow_does_not_allocate_retry_buffer(monkeypatch):
 @pytest.mark.parametrize("retry", [False, True])
 def test_detokenize_overflow_does_not_allocate_retry_buffer(monkeypatch, retry):
     overflow = -(1 << 31)
-    detokenize = Mock(side_effect=[-80, overflow] if retry else [overflow])
+    detokenize = Mock(side_effect=[-160, overflow] if retry else [overflow])
     monkeypatch.setattr(internals.llama_cpp, "llama_detokenize", detokenize)
     allocations = []
 
     def allocate(size):
-        assert size <= 80, "Overflow must not become a retry allocation"
+        assert size == 160, "Overflow must not become a retry allocation"
         allocations.append(size)
         return ctypes.create_string_buffer(size)
 
     monkeypatch.setattr(internals, "ctypes", SimpleNamespace(create_string_buffer=allocate))
     with pytest.raises(OverflowError, match="int32_t capacity"):
         internals.LlamaModel.detokenize(SimpleNamespace(vocab=123), [1])
-    assert allocations == ([64, 80] if retry else [64])
-    assert detokenize.call_count == len(allocations)
+    assert allocations == ([160] if retry else [])
+    assert detokenize.call_count == (2 if retry else 1)
 
 
-def test_detokenize_retries_with_required_byte_count(monkeypatch):
-    expected = b"a\0" * 40
+@pytest.mark.parametrize("fail_retry", [False, True])
+def test_detokenize_retries_with_required_byte_count(monkeypatch, fail_retry):
+    expected = b"a\0" * 80
     sizes = []
 
     def detokenize(vocab, tokens, count, buffer, size, remove_special, unparse_special):
         sizes.append(size)
+        assert len(sizes) <= 2
         if size < len(expected):
             return -len(expected)
+        if fail_retry:
+            return -(size + 1)
         buffer[:len(expected)] = expected
         return len(expected)
 
     monkeypatch.setattr(internals.llama_cpp, "llama_detokenize", detokenize)
-    assert internals.LlamaModel.detokenize(SimpleNamespace(vocab=123), [1]) == expected
-    assert sizes == [64, len(expected)]
+    model = SimpleNamespace(vocab=123)
+    if fail_retry:
+        with pytest.raises(RuntimeError, match="Failed to detokenize"):
+            internals.LlamaModel.detokenize(model, [1])
+    else:
+        assert internals.LlamaModel.detokenize(model, [1]) == expected
+    assert len(sizes) == 2
+    assert sizes[0] < len(expected) and sizes[1] == len(expected)
 
 
 @pytest.mark.parametrize('kind', ['sequence', 'mixed', 'mrope'])
