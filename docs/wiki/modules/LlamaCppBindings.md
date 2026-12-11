@@ -2,7 +2,7 @@
 title: llama.cpp ctypes Bindings
 module_name: llama_cpp.llama_cpp
 source_file: llama_cpp/llama_cpp.py
-last_updated: 2026-12-03
+last_updated: 2026-12-12
 version_target: "latest"
 ---
 
@@ -62,6 +62,24 @@ operation IDs have changed across vendor revisions. Read `GGML_OP.GGML_OP_COUNT`
 from the bindings that match your native build and use named members when
 inspecting tensor operations.
 The removed `GGML_PREC_DEFAULT` alias is replaced by `GGML_PREC_UNDEFINED`.
+
+## Model loading and layer queries
+
+Start with `params = llama_model_default_params()`. If `params.no_alloc` is
+true, the ctypes binding passes `LLAMA_LOAD_MODE_NONE` to native loaders
+that take `llama_model_params` by value. It leaves the caller's `params.load_mode`
+unchanged, so the same parameters can be reused after clearing `no_alloc`.
+
+Pass a live model handle to these queries. The managed `LlamaModel` and
+public `Llama` wrappers expose the same methods.
+
+| Native binding | Python method | Result |
+| --- | --- | --- |
+| `llama_model_n_layer(model)` | `n_layer()` | Total layer count. |
+| `llama_model_n_layer_swa(model)` | `n_layer_swa()` | Number of layers using sliding-window attention. |
+| `llama_model_n_swa(model)` | `n_swa()` | Sliding-window size in tokens. |
+
+See [model inspection](../core/Llama.md#model-inspection) for a working example.
 
 ## GGML graph operations
 

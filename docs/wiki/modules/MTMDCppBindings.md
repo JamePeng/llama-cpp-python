@@ -2,7 +2,7 @@
 title: MTMD ctypes Bindings
 module_name: llama_cpp.mtmd_cpp
 source_file: llama_cpp/mtmd_cpp.py
-last_updated: 2026-11-30
+last_updated: 2026-12-12
 version_target: "latest"
 ---
 
@@ -59,6 +59,27 @@ audio embedding row to the wider vision row width. After `mtmd_encode_chunk`
 succeeds, pass `mtmd_get_output_embd(ctx)` directly to the decode helper.
 The returned buffer already includes the padding.
 
+## Media decoding options
+
+Start with the native defaults and set only the options you need. For example,
+to decode video frames at their stored dimensions and resample separate audio
+with a windowed sinc filter, prepare the options before loading media.
+
+```python
+from llama_cpp import mtmd_cpp as mtmd
+
+options = mtmd.mtmd_helper_init_opt_default()
+options.video_params.no_soundtrack = True
+options.video_params.no_pixel_aspect = True
+options.audio_resample_sinc = True
+```
+
+Pass `options` to `mtmd_helper_bitmap_init_from_file` or
+`mtmd_helper_bitmap_init_from_buf`. For handler defaults, pass
+`mtmd_helper_init_opt=options` when constructing `MTMDBaseHandler`.
+All three flags default to `False`. The sinc filter applies to standalone
+audio. Video decoders supply their own soundtrack samples at the requested rate.
+
 Video options accept a `mtmd_helper_video_decoder` callback table. See the
 [custom decoder contract and runnable example](LlamaMultimodal.md#custom-video-decoders).
 The native `video` capability reports built-in decoding only; it does not count
@@ -87,6 +108,13 @@ if mtmd.mtmd_helper_get_media_meta(buffer, len(buffer), options, ctypes.byref(me
 print(mtmd.mtmd_helper_media_type(metadata.type).name)
 print(metadata.width, metadata.height, metadata.sample_rate, metadata.duration, metadata.n_frames)
 ```
+
+For video, the probe returns display dimensions by default. Set
+`options.video_params.no_pixel_aspect = True` before the query to prefer
+`stored_width` and `stored_height` from the decoder. For audio, the probe
+always reports the source sample rate, regardless of the resampling option.
+
+## Audio generation
 
 The TTS input ABI includes `speed` (default `1.0`) and `loudness` (default `0.0`,
 model-defined loudness). Zero-initializing the structure leaves an invalid
@@ -137,5 +165,8 @@ when the backbone context cannot run the model, including insufficient capacity.
 [`mtmd_cpp.py`](../../../llama_cpp/mtmd_cpp.py) documents signatures, callbacks,
 return codes and ownership next to their original C declarations. The matching
 [vendor headers](../../../vendor/llama.cpp/tools/mtmd/mtmd-helper.h) define the
-helper ABI. Use a library built from the matching vendor revision: MTMD helpers
-can change structure layouts and are not a stable ABI.
+helper ABI. Rebuild custom libraries from the vendor revision bundled with
+your Python checkout. The layouts of `mtmd_helper_video_stream_info`,
+`mtmd_helper_video_init_params` and `mtmd_helper_init_opt` must match even
+when you use the default settings. The native helpers pass structures by
+value, so a size mismatch can corrupt memory even when every symbol resolves.

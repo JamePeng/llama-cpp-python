@@ -3,7 +3,7 @@ title: Llama Class
 module_name: llama_cpp.llama
 source_file: llama_cpp/llama.py
 class_name: Llama
-last_updated: 2026-11-30
+last_updated: 2026-12-12
 version_target: "latest"
 ---
 
@@ -58,7 +58,7 @@ model allocation for inspection and planning rather than inference.
 | `check_tensors` | `bool` | `False` | Validate tensor data while loading the model. This increases load time. |
 | `use_extra_bufts` | `bool` | `True` | Allow extra backend buffer types, including supported weight-repacking paths. |
 | `no_host` | `bool` | `False` | Bypass the ordinary host buffer so compatible extra buffer types can be used. Advanced backend option. |
-| `no_alloc` | `bool` | `False` | Load metadata and simulate model allocation without allocating tensor data. Intended for inspection and planning rather than inference. |
+| `no_alloc` | `bool` | `False` | Simulate tensor allocation for [model inspection](#model-inspection). Overrides `load_mode` with `LLAMA_LOAD_MODE_NONE`. |
 | `load_mtp` | `bool` | `False` | Load the target model's NextN/MTP tensors. This is enabled automatically for built-in MTP through `speculative`; normally it should not be set manually. |
 | `numa` | `Union[bool, int]` | `False` | NUMA strategy (e.g., `GGML_NUMA_STRATEGY_DISTRIBUTE`). |
 
@@ -106,6 +106,11 @@ arguments. It accepts a member of `llama_cpp.llama_load_mode`:
 | `LLAMA_LOAD_MODE_MLOCK` | `2` | Keep the loaded model in RAM rather than allowing it to be swapped or compressed. |
 | `LLAMA_LOAD_MODE_MMAP_MLOCK` | `3` | Memory-map the model and keep its mapped pages in RAM. |
 | `LLAMA_LOAD_MODE_DIRECT_IO` | `4` | Use direct I/O when it is available. |
+
+With `no_alloc=True`, Python always uses `LLAMA_LOAD_MODE_NONE`, even if you
+select a mode explicitly. This avoids a native assertion when `AUTO` or an
+explicit mode selects memory mapping. Serialized settings retain the effective
+mode. To run inference, load the model again with `no_alloc=False`.
 
 `lazy_mode` accepts a member of `llama_cpp.llama_lazy_mode`:
 
@@ -214,6 +219,43 @@ named parameters from the current signature.
 ---
 
 ## Core Methods
+
+### Model inspection
+
+Use `no_alloc=True` to inspect a full model GGUF without loading its weights.
+Use `vocab_only=True` for tokenizer work. A vocabulary-only load can report
+zero layers even when the full model uses sliding-window attention (SWA).
+
+```python
+from llama_cpp import Llama
+
+llm = Llama(model_path="/path/to/model/Gemma-4-E4B-It-BF16.gguf", no_alloc=True, verbose=False)
+try:
+    print(llm.n_layer(), llm.n_layer_swa(), llm.n_swa())
+finally:
+    llm.close()
+```
+
+For Gemma4-E4B the result is `42 35 512`. Of the 42 layers, 35 use SWA with
+a window of 512 tokens. Use `n_ctx_seq()` for the context capacity of one sequence.
+
+### `create_decision`
+
+Use `result = llm.create_decision(state, questions)` with a SystemOne decision
+GGUF. The GGUF metadata selects the scoring head. Pass the optional arguments
+`model`, `files`, `images` and `audio` by keyword. All four default to `None`.
+The optional `model` argument sets the response label. A GGUF without decision
+metadata raises `NotImplementedError` when you call this method.
+
+Each key in `questions` identifies an entry in `result["answers"]`. Use
+`choice` for a selected option and its probabilities, `score` for ordered
+criteria, or `noul` for the probability that a statement holds.
+`result["usage"]["input_tokens"]` counts tokens across all evaluated prompts.
+The output token count is zero.
+
+For media, load a matching projector with `mmproj_path`. See
+[multimodal decisions](../modules/LlamaMultimodal.md#multimodal-decisions)
+and [supported decision models](../../../examples/decision_examples/README.md).
 
 ### `create_chat_completion`
 
