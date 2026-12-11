@@ -1735,11 +1735,14 @@ mtmd_helper_video_p_ctypes = c_void_p
 #     float    fps;
 #     int32_t  n_frames; // -1 if unknown
 #     float    duration; // in seconds, -1 if unknown
+#     uint32_t stored_width;  // rotation applied, pixel aspect ratio not applied; 0 if unknown
+#     uint32_t stored_height;
 # };
 class mtmd_helper_video_stream_info(Structure):
     _fields_ = [
         ("width", c_uint32), ("height", c_uint32), ("fps", c_float),
         ("n_frames", c_int32), ("duration", c_float),
+        ("stored_width", c_uint32), ("stored_height", c_uint32),
     ]
 
 
@@ -1787,6 +1790,7 @@ class mtmd_helper_video_decoder(Structure):
 #     int64_t timestamp_interval_ms; // interval for adding timestamp as text chunk (example: "[10m50.5s]"); <= 0 means no timestamp, defaulted to 5000ms
 #     bool no_soundtrack; // suppress video audio for models that support it
 #     const struct mtmd_helper_video_decoder * decoder; // NULL selects built-in ffmpeg
+#     bool no_pixel_aspect; // use stored dimensions without pixel aspect ratio correction
 #     // TODO @ngxson : allow "placeholder" bitmap output for counting tokens
 # };
 class mtmd_helper_video_init_params(Structure):
@@ -1796,6 +1800,7 @@ class mtmd_helper_video_init_params(Structure):
         ("timestamp_interval_ms", c_int64),
         ("no_soundtrack", c_bool),
         ("decoder", POINTER(mtmd_helper_video_decoder)),
+        ("no_pixel_aspect", c_bool),
     ]
 mtmd_helper_video_init_params_p_ctypes = POINTER(mtmd_helper_video_init_params)
 
@@ -1813,10 +1818,12 @@ def mtmd_helper_video_init_params_default() -> mtmd_helper_video_init_params:
 
 # struct mtmd_helper_init_opt {
 #     struct mtmd_helper_video_init_params video_params;
+#     bool audio_resample_sinc; // use windowed sinc resampling instead of the default linear resampler
 # };
 class mtmd_helper_init_opt(Structure):
     _fields_ = [
         ("video_params", mtmd_helper_video_init_params),
+        ("audio_resample_sinc", c_bool),
     ]
 mtmd_helper_init_opt_p_ctypes = POINTER(mtmd_helper_init_opt)
 

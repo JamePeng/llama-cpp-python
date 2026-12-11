@@ -735,12 +735,14 @@ def native_chunks(mtmd):
         mtmd.mtmd_input_chunks_free(chunks)
 
 
-VIDEO_DEFAULTS = dict(fps_target=4.0, ffmpeg_bin_dir=None, timestamp_interval_ms=5000, no_soundtrack=False, decoder=None)
+VIDEO_DEFAULTS = dict(fps_target=4.0, ffmpeg_bin_dir=None, timestamp_interval_ms=5000,
+                      no_soundtrack=False, decoder=None, no_pixel_aspect=False)
 
 
 @pytest.mark.parametrize("name, expected, free", [
     ("mtmd_helper_video_init_params", VIDEO_DEFAULTS, None),
-    ("mtmd_helper_init_opt", {"video_params." + key: value for key, value in VIDEO_DEFAULTS.items()}, None),
+    ("mtmd_helper_init_opt", {"audio_resample_sinc": False,
+                              **{"video_params." + key: value for key, value in VIDEO_DEFAULTS.items()}}, None),
     ("mtmd_audio_stream_params", dict(step_ms=320, prompt=None, n_prompt=0), "mtmd_audio_stream_free"),
     ("mtmd_gen_state_params", dict(seed=0xFFFFFFFF), "mtmd_gen_state_free"),
     ("mtmd_helper_gen_audio_inp", dict(stream=False, seq_id=0, prompt=None, prompt_len=0,
@@ -756,10 +758,12 @@ def test_mtmd_parameter_defaults(mtmd, name, expected, free):
         assert getattr(mtmd, name)._fields_ == [
             ("fps_target", ctypes.c_float), ("ffmpeg_bin_dir", ctypes.c_char_p),
             ("timestamp_interval_ms", ctypes.c_int64), ("no_soundtrack", ctypes.c_bool),
-            ("decoder", ctypes.POINTER(mtmd.mtmd_helper_video_decoder)),
+            ("decoder", ctypes.POINTER(mtmd.mtmd_helper_video_decoder)), ("no_pixel_aspect", ctypes.c_bool),
         ]
     elif name == "mtmd_helper_init_opt":
-        assert getattr(mtmd, name)._fields_ == [("video_params", mtmd.mtmd_helper_video_init_params)]
+        assert getattr(mtmd, name)._fields_ == [
+            ("video_params", mtmd.mtmd_helper_video_init_params), ("audio_resample_sinc", ctypes.c_bool),
+        ]
     params = default()
     for field, expected_value in expected.items():
         actual = attrgetter(field)(params)
@@ -843,7 +847,7 @@ def test_mtmd_media_metadata(mtmd, kind):
         events.append("open")
         if kind == "unknown":
             return None
-        info[0] = mtmd.mtmd_helper_video_stream_info(16, 8, 2, 4, 2)
+        info[0] = mtmd.mtmd_helper_video_stream_info(16, 8, 2, 4, 2, stored_width=12, stored_height=6)
         return 1
     @mtmd.mtmd_helper_video_decoder_read_frame
     def read_frame(*args):
@@ -874,6 +878,11 @@ def test_mtmd_media_metadata(mtmd, kind):
                 "video": (3, 16, 8, 0, 2, 4), "unknown": (0, 0, 0, 0, -1, -1)}[kind]
     assert tuple(getattr(meta, field) for field, _ in meta._fields_) == expected
     assert events == {"image": [], "audio": [], "video": ["open", "close"], "unknown": ["open"]}[kind]
+    if kind == "video":
+        opt.video_params.no_pixel_aspect = True
+        assert query(buffer, len(buffer), opt, ctypes.byref(meta)) == 0
+        assert (meta.width, meta.height) == (12, 6)
+        assert events == ["open", "close"] * 2
 
 
 @pytest.mark.parametrize("rate_in,rate_out", [(16000, 16000), (48000, 16000), (16000, 24000), (44100, 16000)])
