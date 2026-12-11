@@ -902,7 +902,7 @@ class llama_model_params(ctypes.Structure):
         check_tensors (bool): validate model tensor data
         use_extra_bufts (bool): use extra buffer types (used for weight repacking)
         no_host (bool): bypass host buffer allowing extra buffers to be used
-        no_alloc (bool): only load metadata and simulate memory allocations
+        no_alloc (bool): simulate allocations with LLAMA_LOAD_MODE_NONE
         load_mtp (bool): whether to load MTP layers"""
 
     if TYPE_CHECKING:
@@ -943,6 +943,18 @@ class llama_model_params(ctypes.Structure):
         ("no_alloc", ctypes.c_bool),
         ("load_mtp", ctypes.c_bool),
     ]
+
+    @classmethod
+    def from_param(cls, value):
+        """Keep by-value model loads safe without changing the caller's parameters."""
+        params = type(cls).from_param(cls, value)
+        if params.no_alloc and params.load_mode != llama_load_mode.LLAMA_LOAD_MODE_NONE:
+            # Retain pointer and callback owners while the native loader uses the copy.
+            safe = cls.from_buffer_copy(params)
+            safe._owner = params
+            safe.load_mode = llama_load_mode.LLAMA_LOAD_MODE_NONE
+            return safe
+        return params
 
 llama_model_params_p = ctypes.POINTER(llama_model_params)
 
@@ -1890,6 +1902,14 @@ def llama_model_n_layer(model: llama_model_p, /) -> int:
 @ctypes_function("llama_model_n_layer_nextn", [llama_model_p_ctypes], ctypes.c_int32)
 def llama_model_n_layer_nextn(model: llama_model_p, /) -> int:
     ...
+
+
+# LLAMA_API int32_t llama_model_n_layer_swa(const struct llama_model * model);
+@ctypes_function("llama_model_n_layer_swa", [llama_model_p_ctypes], ctypes.c_int32)
+def llama_model_n_layer_swa(model: llama_model_p, /) -> int:
+    """Return the number of layers using sliding-window attention."""
+    ...
+
 
 # LLAMA_API int32_t llama_model_n_head     (const struct llama_model * model);
 @ctypes_function("llama_model_n_head", [llama_model_p_ctypes], ctypes.c_int32)

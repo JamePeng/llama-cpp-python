@@ -268,7 +268,7 @@ class Llama:
             check_tensors: validate model tensor data
             use_extra_bufts: use extra buffer types (used for weight repacking)
             no_host: bypass host buffer allowing extra buffers to be used
-            no_alloc: only load metadata and simulate memory allocations
+            no_alloc: Load metadata and simulate allocations using LLAMA_LOAD_MODE_NONE.
             load_mtp: whether to load MTP layers
             seed: RNG seed, -1 for random
             n_ctx: Total native text context capacity, 0 = from model. With
@@ -463,7 +463,8 @@ class Llama:
             self.model_params.devices = self._c_rpc_devices
         self.model_params.n_gpu_layers = self._parse_n_gpu_layers(n_gpu_layers)
         self.model_params.split_mode = split_mode
-        self.model_params.load_mode = load_mode
+        # Match common/fit.cpp. AUTO can select mmap, which requires allocated tensors.
+        self.model_params.load_mode = llama_cpp_lib.llama_load_mode.LLAMA_LOAD_MODE_NONE if no_alloc else load_mode
         self.model_params.lazy_mode = lazy_mode
         self.model_params.main_gpu = main_gpu
         self.tensor_split = tensor_split
@@ -4967,6 +4968,10 @@ prompt: The prompt to generate text from.
         """Return the n_layer_nextn value."""
         return self._model.n_layer_nextn()
 
+    def n_layer_swa(self) -> int:
+        """Return the number of layers using sliding-window attention."""
+        return self._model.n_layer_swa()
+
     def n_head(self) -> int:
         """Return the head size."""
         return self._model.n_head()
@@ -4976,7 +4981,7 @@ prompt: The prompt to generate text from.
         return self._model.n_head_kv()
 
     def n_swa(self) -> int:
-        """Return the swa size."""
+        """Return the sliding-window size in tokens."""
         return self._model.n_swa()
 
     def n_params(self) -> int:

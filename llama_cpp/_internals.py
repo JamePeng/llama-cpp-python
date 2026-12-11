@@ -175,6 +175,10 @@ class LlamaModel:
     def n_layer_nextn(self) -> int:
         return llama_cpp.llama_model_n_layer_nextn(self.model)
 
+    def n_layer_swa(self) -> int:
+        """Count layers that use sliding-window attention."""
+        return llama_cpp.llama_model_n_layer_swa(self.model)
+
     def n_head(self) -> int:
         return llama_cpp.llama_model_n_head(self.model)
 

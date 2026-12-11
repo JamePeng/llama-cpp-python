@@ -219,6 +219,24 @@ def test_model_shards_survive_constructor_settings_roundtrip():
         assert restored.model_shards == (MODEL, MODEL)
 
 
+def test_model_load_mode_and_swa_queries():
+    mode = llama_cpp.llama_load_mode
+    params = llama_cpp.llama_model_default_params()
+    read_mode = ctypes.CFUNCTYPE(ctypes.c_int, llama_cpp.llama_model_params)(lambda p: p.load_mode)
+    for requested in mode:
+        params.load_mode = requested
+        params.no_alloc = True
+        assert read_mode(params) == mode.LLAMA_LOAD_MODE_NONE
+        params.no_alloc = False
+        assert read_mode(params) == requested
+    with closing(llama_cpp.Llama(MODEL, vocab_only=True, n_ctx=64, no_alloc=True, verbose=False)) as model:
+        state = model.__getstate__()
+        assert state["no_alloc"] and state["load_mode"] == mode.LLAMA_LOAD_MODE_NONE
+        assert model.n_layer_swa() == model._model.n_layer_swa() == llama_cpp.llama_model_n_layer_swa(model.model)
+    with closing(llama_cpp.Llama(**dict(state, no_alloc=False, load_mode=mode.LLAMA_LOAD_MODE_MMAP))) as model:
+        assert model.model_params.load_mode == mode.LLAMA_LOAD_MODE_MMAP
+
+
 def test_constructor_preserves_zero_seed():
     with closing(llama_cpp.Llama(MODEL, vocab_only=True, n_ctx=64, seed=0, verbose=False)) as model:
         assert model.__getstate__()["seed"] == 0
