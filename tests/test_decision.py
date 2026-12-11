@@ -629,16 +629,34 @@ def test_clef_omni_orders_by_content_and_rejects_video(monkeypatch):
         runtime.order_joint_media()
 
 
-def test_only_lfm3_extracts_video_url_parts_from_state():
+def test_lfm3_media_extraction_and_preprocessing():
     url = "data:video/mp4;base64,Y2xpcA=="
     state = [{"role": "user", "content": [{"type": "video_url", "video_url": {"url": url}}]}]
+    model = SimpleNamespace(_ctx=None, _model=SimpleNamespace(get_add_eos=lambda: False), n_ctx_seq=lambda: 64)
+    calls = []
+
+    @contextmanager
+    def tokenize(model, prefix, media, **options):
+        calls.append(options)
+        yield SimpleNamespace(n_tokens=1, encode=lambda: ())
+
     for kind, cls in DECISION_ADAPTERS.items():
         cleaned, media = extract_media(state, video_urls=cls.message_video_urls)
         if kind in ("lfm3-d1", "lfm3-d1-omni"):
             assert cleaned == [{"role": "user", "content": []}]
             assert media == [b"clip"]
+            expected = dict(allow_video=True, video_no_soundtrack=True, video_no_pixel_aspect=True,
+                            audio_resample_sinc=True)
         else:
             assert cleaned == state and media == []
+            expected = {"allow_video": True} if cls.capabilities.video else {}
+        if cls.capabilities.images:
+            payload = [b"audio"] if cls.capabilities.audio else media or [b"image"]
+            runtime = DecisionRuntime(model, payload, cls.output_embeddings, video=cls.capabilities.video,
+                                      media_options=cls.media_options)
+            runtime._handler = SimpleNamespace(tokenize=tokenize)
+            runtime._encode_prefix("<marker>")
+            assert calls.pop() == expected, kind
 
 
 @pytest.mark.parametrize("images", ["image", [None], ["https://example.com/image.png"],

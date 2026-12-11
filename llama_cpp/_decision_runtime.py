@@ -78,14 +78,16 @@ class DecisionRuntime:
     """Own one request's projected features, decoder batch and native output scope."""
 
     def __init__(self, model, media: Sequence[bytes], embedding: bool, *, video=False,
-                 frames_only=False, spoken=False):
+                 media_options=None, spoken=False):
         self.model = model
         self.ctx = model._ctx
         self._media = media
         self.media_count = len(media)
         self._embedding = embedding
         self._video = video
-        self._frames_only = frames_only
+        self._media_options = dict(media_options or {})
+        if video:
+            self._media_options["allow_video"] = True
         self._spoken = spoken
         self.marker = ""
         self._handler = None
@@ -202,10 +204,7 @@ class DecisionRuntime:
         return self._prefixes[prefix]
 
     def _encode_prefix(self, prefix: str) -> Tuple[int, ...]:
-        options = {"allow_video": True} if self._video else {}
-        if self._frames_only:
-            options["video_no_soundtrack"] = True
-        with self._handler.tokenize(self.model, prefix, self._media, **options) as request:
+        with self._handler.tokenize(self.model, prefix, self._media, **self._media_options) as request:
             if request.n_tokens > self.model.n_ctx_seq():
                 raise ValueError(f"Media prefix has {request.n_tokens} tokens, exceeds n_ctx ({self.model.n_ctx_seq()})")
             chunks = request.encode()

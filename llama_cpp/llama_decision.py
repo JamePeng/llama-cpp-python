@@ -213,7 +213,7 @@ class TemplateDecisionAdapter(DecisionAdapter):
     optional_instructions = False
     spoken_instructions = False
     message_video_urls = False
-    frames_only_video = False
+    media_options: Optional[Dict[str, bool]] = None
     h2o_schema = False
     noul_aliases = False
     entropy_confidence = False
@@ -345,7 +345,7 @@ class TemplateDecisionAdapter(DecisionAdapter):
             raise NotImplementedError(f"{self.model_type} does not support images or audio")
         spoken = any(_is_spoken(q.instructions) for q in parsed)
         with DecisionRuntime(self.llama, media, self.output_embeddings, video=self.capabilities.video,
-                             frames_only=self.frames_only_video, spoken=spoken) as runtime:
+                             media_options=self.media_options, spoken=spoken) as runtime:
             self.runtime = runtime
             try:
                 prepared = (prepare or self.prepare_request)(state, parsed)
@@ -911,7 +911,8 @@ class Lfm3D1Adapter(D1DecisionAdapter):
 
     capabilities = replace(D1DecisionAdapter.capabilities, video=True)
     message_video_urls = True
-    frames_only_video = True
+    # Match server-decision.cpp for both LFM3-D1 variants, including audio-only requests.
+    media_options = dict(video_no_soundtrack=True, video_no_pixel_aspect=True, audio_resample_sinc=True)
     median_score = True
     set_size = 16
 
