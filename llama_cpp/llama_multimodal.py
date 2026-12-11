@@ -434,29 +434,40 @@ class MTMDBaseHandler:
 
     def tokenize_parts(self, model: llama_core.Llama, parts: Sequence[Union[str, bytes]],
                        *, add_special: bool = True, parse_special: bool = True,
-                       allow_video: bool = False, video_no_soundtrack: Optional[bool] = None):
+                       allow_video: bool = False, video_no_soundtrack: Optional[bool] = None,
+                       video_no_pixel_aspect: Optional[bool] = None, audio_resample_sinc: Optional[bool] = None):
         """Tokenize ordered str/bytes parts without manually inserting media markers."""
         return self.tokenize(model, None, parts=parts, add_special=add_special,
                              parse_special=parse_special, allow_video=allow_video,
-                             video_no_soundtrack=video_no_soundtrack)
+                             video_no_soundtrack=video_no_soundtrack,
+                             video_no_pixel_aspect=video_no_pixel_aspect, audio_resample_sinc=audio_resample_sinc)
 
     @contextmanager
     def tokenize(self, model: llama_core.Llama, prompt: Optional[str],
                  media: Sequence[bytes] = (), *, parts: Optional[Sequence[Union[str, bytes]]] = None,
                  add_special: bool = True, parse_special: bool = True,
-                 allow_video: bool = False, video_no_soundtrack: Optional[bool] = None):
+                 allow_video: bool = False, video_no_soundtrack: Optional[bool] = None,
+                 video_no_pixel_aspect: Optional[bool] = None, audio_resample_sinc: Optional[bool] = None):
         """Yield scoped chunks from text/ordered media bytes, or explicit str/bytes parts.
 
         Text prompts need one native media marker per payload. Special-token flags
         apply to text. Set allow_video to accept encoded video on a compatible
-        projector. video_no_soundtrack overrides the handler's soundtrack
-        setting for this request only. None inherits the handler setting.
+        projector. video_no_soundtrack skips video audio, video_no_pixel_aspect
+        uses stored dimensions, and audio_resample_sinc enables windowed sinc
+        resampling. Each override applies to this request only. None inherits
+        the handler setting.
         The model and handler must stay open and must not be used concurrently.
         """
         if not isinstance(allow_video, bool):
             raise TypeError("allow_video must be bool")
-        if video_no_soundtrack is not None and not isinstance(video_no_soundtrack, bool):
-            raise TypeError("video_no_soundtrack must be bool or None")
+        overrides = {}
+        for name, value in (("video_no_soundtrack", video_no_soundtrack),
+                            ("video_no_pixel_aspect", video_no_pixel_aspect),
+                            ("audio_resample_sinc", audio_resample_sinc)):
+            if value is not None:
+                if not isinstance(value, bool):
+                    raise TypeError(f"{name} must be bool or None")
+                overrides[name] = value
         with self._mtmd_lock:
             self._init_mtmd_context(model)
             if parts is not None and (prompt is not None or media):
@@ -469,10 +480,7 @@ class MTMDBaseHandler:
 
                     def bitmap(payload):
                         """Keep decoded bitmaps and their lazy video readers alive during tokenization."""
-                        if video_no_soundtrack is None:
-                            image, video = self._create_bitmap_from_bytes(payload)
-                        else:
-                            image, video = self._create_bitmap_from_bytes(payload, video_no_soundtrack)
+                        image, video = self._create_bitmap_from_bytes(payload, **overrides)
                         if video:
                             cleanup.callback(native.mtmd_helper_video_free, video)
                         if image:
@@ -609,7 +617,9 @@ class MTMDBaseHandler:
                 flush()
             return tuple(result[i] for i in range(len(chunks)))
 
-    def _create_bitmap_from_bytes(self, media_bytes: bytes, video_no_soundtrack: Optional[bool] = None):
+    def _create_bitmap_from_bytes(self, media_bytes: bytes, video_no_soundtrack: Optional[bool] = None,
+                                  *, video_no_pixel_aspect: Optional[bool] = None,
+                                  audio_resample_sinc: Optional[bool] = None):
         """
         Constructs an mtmd_bitmap structure from a raw byte buffer containing media data.
 
@@ -638,9 +648,15 @@ class MTMDBaseHandler:
         buf = (ctypes.c_uint8 * len(media_bytes)).from_buffer_copy(media_bytes)
 
         options = self._mtmd_helper_init_opt
-        if video_no_soundtrack is not None:
+        if any(v is not None for v in (video_no_soundtrack, video_no_pixel_aspect, audio_resample_sinc)):
+            # Keep the handler's decoder and defaults intact across requests.
             options = type(options).from_buffer_copy(options)
-            options.video_params.no_soundtrack = video_no_soundtrack
+            if video_no_soundtrack is not None:
+                options.video_params.no_soundtrack = video_no_soundtrack
+            if video_no_pixel_aspect is not None:
+                options.video_params.no_pixel_aspect = video_no_pixel_aspect
+            if audio_resample_sinc is not None:
+                options.audio_resample_sinc = audio_resample_sinc
         wrapper = self._mtmd_cpp.mtmd_helper_bitmap_init_from_buf(
             self.mtmd_ctx,
             buf,
@@ -2399,7 +2415,8 @@ class MTMDChatHandler(MTMDBaseHandler):
                 os.path.realpath(self.mmproj_path), projector_stat.st_size, projector_stat.st_mtime_ns,
                 self.image_min_tokens, self.image_max_tokens,
                 float(video_params.fps_target), int(video_params.timestamp_interval_ms),
-                bool(video_params.no_soundtrack), self._video_decoder_cache_key,
+                bool(video_params.no_soundtrack), bool(video_params.no_pixel_aspect),
+                bool(self._mtmd_helper_init_opt.audio_resample_sinc), self._video_decoder_cache_key,
             )
 
             for i in range(n_chunks):

@@ -1069,7 +1069,8 @@ def test_mtmd_tokenize_video_policy_and_cleanup(make_handler, mtmd, monkeypatch,
     seen, freed = [], []
 
     def load(ctx, buf, size, placeholder, options):
-        seen.append(options.video_params.no_soundtrack)
+        seen.append((options.video_params.no_soundtrack, options.video_params.no_pixel_aspect,
+                     options.audio_resample_sinc))
         return SimpleNamespace(bitmap=2, video_ctx=3)
 
     monkeypatch.setattr(mtmd, "mtmd_helper_bitmap_init_from_buf", load)
@@ -1094,20 +1095,25 @@ def test_mtmd_tokenize_video_policy_and_cleanup(make_handler, mtmd, monkeypatch,
         freed.clear()
     tokenize.assert_not_called()
 
-    for policy, expected in (({}, True), ({"video_no_soundtrack": False}, False), ({}, True)):
+    overrides = dict(video_no_soundtrack=False, video_no_pixel_aspect=True, audio_resample_sinc=True)
+    for name in overrides:
+        with pytest.raises(TypeError, match=name), request(**{name: 1}):
+            pass
+    for policy, expected in (({}, (True, False, False)), (overrides, (False, True, True)), ({}, (True, False, False))):
         with request(allow_video=True, **policy) as chunks:
-            assert chunks.n_tokens == 5 and seen[-1] is expected and not freed
+            assert chunks.n_tokens == 5 and seen[-1] == expected and not freed
         assert freed == [4, 2, 3]
         freed.clear()
 
     tokenize.return_value = 1
-    with pytest.raises(ValueError, match="tokenization failed"), request(allow_video=True):
+    with pytest.raises(ValueError, match="tokenization failed"), request(allow_video=True, **overrides):
         pass
     assert freed == [4, 2, 3]
     freed.clear()
     monkeypatch.setattr(handler, "is_support_video", False)
     with pytest.raises(ValueError, match="does not support video"), request(allow_video=True):
         pass
+    assert seen[-1] == (True, False, False)
     assert freed == [2, 3]
 
 
@@ -1522,13 +1528,16 @@ def test_media_chunk_identity_uses_content_and_subchunk_not_url(chunk_ledger):
 
 
 @pytest.mark.parametrize("field, value", [("fps_target", 0.5), ("timestamp_interval_ms", 1000),
-                                         ("no_soundtrack", True), ("decoder", "custom-decoder")])
-def test_media_chunk_identity_includes_video_sampling(chunk_ledger, field, value):
+                                         ("no_soundtrack", True), ("no_pixel_aspect", True),
+                                         ("audio_resample_sinc", True), ("decoder", "custom-decoder")])
+def test_media_chunk_identity_includes_preprocessing(chunk_ledger, field, value):
     handler, ledger = chunk_ledger
     media = [{"type": "video", "video": "same.mp4"}]
     first = ledger([(1, b"video+0")], media)
     if field == "decoder":
         handler._video_decoder_cache_key = value
+    elif field == "audio_resample_sinc":
+        handler._mtmd_helper_init_opt.audio_resample_sinc = value
     else:
         setattr(handler._mtmd_helper_init_opt.video_params, field, value)
     changed = ledger([(1, b"video+0")], media)
