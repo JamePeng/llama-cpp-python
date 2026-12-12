@@ -835,7 +835,7 @@ def test_mtmd_custom_video_decoder_failure_cleanup(mtmd, failure):
     assert ctypes.cast(address, ctypes.POINTER(ctypes.c_float))[:2] == [0.25, -0.25]
 
 
-@pytest.mark.parametrize("kind", ["image", "audio", "video", "unknown"])
+@pytest.mark.parametrize("kind", ["JPEG", "PNG", "GIF", "BMP", "audio", "video", "unknown"])
 def test_mtmd_media_metadata(mtmd, kind):
     import io
     import wave
@@ -845,7 +845,7 @@ def test_mtmd_media_metadata(mtmd, kind):
     @mtmd.mtmd_helper_video_decoder_open
     def open_decoder(user, path, data, size, info):
         events.append("open")
-        if kind == "unknown":
+        if kind != "video":
             return None
         info[0] = mtmd.mtmd_helper_video_stream_info(16, 8, 2, 4, 2, stored_width=12, stored_height=6)
         return 1
@@ -860,8 +860,9 @@ def test_mtmd_media_metadata(mtmd, kind):
     opt = mtmd.mtmd_helper_init_opt_default()
     opt.video_params.decoder = ctypes.pointer(decoder)
     stream = io.BytesIO()
-    if kind == "image":
-        Image.new("RGB", (13, 7)).save(stream, format="PNG")
+    if kind in ("JPEG", "PNG", "GIF", "BMP"):
+        Image.new("RGB", (13, 7), "red").save(stream, format=kind)
+        kind = "image"
     elif kind == "audio":
         with wave.open(stream, "wb") as wav:
             wav.setparams((1, 2, 16000, 8000, "NONE", "not compressed"))
@@ -878,6 +879,16 @@ def test_mtmd_media_metadata(mtmd, kind):
                 "video": (3, 16, 8, 0, 2, 4), "unknown": (0, 0, 0, 0, -1, -1)}[kind]
     assert tuple(getattr(meta, field) for field, _ in meta._fields_) == expected
     assert events == {"image": [], "audio": [], "video": ["open", "close"], "unknown": ["open"]}[kind]
+    if kind == "image":
+        # Still images decode without a projector or a call to the video decoder.
+        result = mtmd.mtmd_helper_bitmap_init_from_buf(None, buffer, len(buffer), False, opt)
+        try:
+            assert result.bitmap and not result.video_ctx and not events
+            assert mtmd.mtmd_bitmap_get_n_bytes(result.bitmap) == 13 * 7 * 3
+            assert mtmd.mtmd_bitmap_get_data(result.bitmap)[0] > 240
+        finally:
+            if result.bitmap:
+                mtmd.mtmd_bitmap_free(result.bitmap)
     if kind == "video":
         opt.video_params.no_pixel_aspect = True
         assert query(buffer, len(buffer), opt, ctypes.byref(meta)) == 0

@@ -1908,7 +1908,7 @@ def mtmd_helper_bitmap_init_from_file(
 
 # // helper function to construct a mtmd_bitmap from a buffer containing a file
 # // supported formats:
-# //     image: formats supported by stb_image: jpg, png, bmp, gif, etc.
+# //     image: jpg, png, gif, bmp (decoded by Wuffs)
 # //            webp uses built-in ffmpeg, or opt.video_params.decoder if ffmpeg is not built in
 # //     audio: formats supported by miniaudio: wav, mp3, flac
 # // note:
@@ -1943,13 +1943,14 @@ def mtmd_helper_bitmap_init_from_buf(
     """
     helper function to construct a mtmd_bitmap from a buffer containing a file
     supported formats:
-        image: formats supported by stb_image: jpg, png, bmp, gif, etc.
+        image: JPEG, PNG, GIF and BMP via Wuffs
+        WebP: a single frame via FFmpeg, or a custom decoder without built-in video support
         audio: formats supported by miniaudio: wav, mp3, flac
     note:
-        - for now, video input is only supported via C++ helper functions
+        - video input returns a lazy bitmap and a video context
         - audio files will be auto-detected based on magic bytes
-        - output bitmap will have SHA-256 hash as the ID
-    returns nullptr on failure
+        - non-placeholder IDs use SHA-256, with a -sinc suffix for sinc-resampled audio
+    On failure the returned wrapper has a null bitmap.
     """
     ...
 

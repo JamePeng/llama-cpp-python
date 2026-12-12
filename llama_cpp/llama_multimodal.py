@@ -624,7 +624,7 @@ class MTMDBaseHandler:
         Constructs an mtmd_bitmap structure from a raw byte buffer containing media data.
 
         Supported formats:
-          - Images (via stb_image): jpg, png, bmp, etc.
+          - Images: JPEG, PNG, GIF and BMP via Wuffs. WebP uses the video decoder.
           - Audio (via miniaudio): wav, mp3, flac.
           - Video: uses a custom decoder, or MTMD_VIDEO with ffmpeg/ffprobe.
 
@@ -669,11 +669,13 @@ class MTMDBaseHandler:
             if wrapper.video_ctx:
                 self._mtmd_cpp.mtmd_helper_video_free(wrapper.video_ctx)
 
-            raise ValueError(
-                f"{self.log_prefix}(_create_bitmap_from_bytes): "
-                "Failed to load media from bytes "
+            message = (
+                f"{self.log_prefix}(_create_bitmap_from_bytes): Failed to load media from bytes "
                 "(unsupported media format, corrupted data, or missing helper support)."
             )
+            if self.is_support_vision:
+                message += " For images, try JPEG, PNG, GIF or BMP. WebP requires a video decoder."
+            raise ValueError(message)
 
         return wrapper.bitmap, wrapper.video_ctx
 
