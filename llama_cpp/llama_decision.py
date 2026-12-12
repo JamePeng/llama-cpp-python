@@ -147,7 +147,7 @@ def _validate_json(value: Any, depth: int = 0) -> None:
 
 
 def _parse_questions(questions: Dict[str, Any], max_options: int = 255, *,
-                     optional_instructions=False, spoken=False, h2o=False) -> List[_Question]:
+                     optional_instructions=False, spoken=False, h2o=False, max_score_levels=10) -> List[_Question]:
     if not isinstance(questions, dict) or not questions:
         raise ValueError("questions must be a non-empty object")
     _validate_json(questions)
@@ -170,7 +170,7 @@ def _parse_questions(questions: Dict[str, Any], max_options: int = 255, *,
             options = [{"key": key, "description": desc}
                        for key, desc in criteria.items()]
         elif kind == "score":
-            low, high = (1, max_options) if h2o else (2, 10)
+            low, high = (1, max_options) if h2o else (2, max_score_levels)
             if not isinstance(criteria, list) or not low <= len(criteria) <= high:
                 raise ValueError(prefix + f"criteria must contain {low} to {high} levels")
             options = [{"key": str(i), "description": desc}
@@ -218,6 +218,7 @@ class TemplateDecisionAdapter(DecisionAdapter):
     noul_aliases = False
     entropy_confidence = False
     median_score = False
+    trim_template_blocks = False
 
     def __init__(self, llama: Llama):
         super().__init__(llama)
@@ -248,7 +249,10 @@ class TemplateDecisionAdapter(DecisionAdapter):
             if not 2 <= count <= 255 or not 0 <= level < count or not math.isfinite(bias):
                 raise ValueError(f"Invalid decision score bias: {key}")
             self.score_bias.setdefault(count, [0.0] * count)[level] = bias
-        environment = ImmutableSandboxedEnvironment(autoescape=False, keep_trailing_newline=True)
+        environment = ImmutableSandboxedEnvironment(
+            autoescape=False, keep_trailing_newline=True,
+            trim_blocks=self.trim_template_blocks, lstrip_blocks=self.trim_template_blocks,
+        )
         environment.filters["tojson"] = _json_text
         self.template = environment.from_string(source)
         self.runtime: Optional[DecisionRuntime] = None
@@ -557,6 +561,18 @@ class LabelLogitDecisionAdapter(TemplateDecisionAdapter):
                 if len(self.labels) == 255:
                     break
 
+    def load_gguf_labels(self, llama):
+        """Read the model's ordered, distinct single-token option codes."""
+        while True:
+            raw = lib.llama_model_decision_label(llama._model.model, len(self.labels))
+            if raw is None:
+                break
+            ids = llama._model.tokenize(raw, add_bos=False, special=False)
+            if len(ids) != 1 or ids[0] in self.labels:
+                raise ValueError(f"Invalid or duplicate {self.model_type} decision label {raw!r}")
+            self.labels.append(ids[0])
+            self.label_texts.append(raw.decode("utf-8"))
+
     def labeled_options(self, options: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         return [dict(option, label=self.label_texts[i]) for i, option in enumerate(options)]
 
@@ -857,17 +873,7 @@ class H2OLightningAdapter(LabelLogitDecisionAdapter):
     noul_true_first = True
 
     def load_labels(self, llama):
-        i = 0
-        while True:
-            raw = lib.llama_model_decision_label(llama._model.model, i)
-            if raw is None:
-                break
-            ids = llama._model.tokenize(raw, add_bos=False, special=False)
-            if len(ids) != 1 or ids[0] in self.labels:
-                raise ValueError(f"Invalid or duplicate H2O decision label {raw!r}")
-            self.labels.append(ids[0])
-            self.label_texts.append(raw.decode("utf-8"))
-            i += 1
+        self.load_gguf_labels(llama)
         self.specials = _special_spellings(llama, lib.LLAMA_TOKEN_ATTR_CONTROL | lib.LLAMA_TOKEN_ATTR_USER_DEFINED, 1)
 
     def quote(self, text):
@@ -904,6 +910,107 @@ class H2OLightningAdapter(LabelLogitDecisionAdapter):
                     opt["description"] = text.rstrip() or " "
         return [self.tokenize(self.render(type=question.type, state=state, options=options,
                                          instructions=self.quote(instructions.lstrip())))]
+
+
+class NemotronDecisionAdapter(LabelLogitDecisionAdapter):
+    """Score each JSON question at the final mask of a bidirectional prompt."""
+
+    # Match the native Jinja lexer for multiline decision_part branches.
+    trim_template_blocks = True
+
+    @classmethod
+    def configure_context(cls, llama):
+        """Keep the complete question visible to the mask."""
+        llama.context_params.attention_type = lib.llama_attention_type.LLAMA_ATTENTION_TYPE_NON_CAUSAL
+
+    def load_labels(self, llama):
+        """Resolve the GGUF labels, mask and optional state separator."""
+        self.load_gguf_labels(llama)
+        self.marker = llama._model.token_mask()
+        if self.marker == lib.LLAMA_TOKEN_NULL:
+            raise ValueError("Nemotron Decision requires a mask token")
+        sep = llama.metadata.get(self.prefix + "state_end_token_id")
+        self.state_end = None if sep in (None, "") else int(sep)
+        if self.state_end is not None and (self.state_end == self.marker or
+                                           not 0 <= self.state_end < llama._model.n_vocab()):
+            raise ValueError("Invalid Nemotron decision state-end token")
+        self.max_input_tokens = llama._model.n_ctx_train()
+
+    def predict(self, state, questions, model, images=None, files=None, audio=None):
+        """Keep arbitrary JSON state intact, including objects that resemble media parts."""
+        if any(value is not None for value in (images, files, audio)):
+            raise NotImplementedError("Nemotron Decision accepts text and JSON only")
+        _validate_json(state)
+        return self.predict_questions(state, self.parse_questions(questions), [], model)
+
+    def parse_questions(self, questions):
+        """Validate the Nemotron schema and fill omitted false/true descriptions."""
+        if isinstance(questions, dict) and len(questions) > 512:
+            raise ValueError("Nemotron Decision supports at most 512 questions")
+        # An input_audio-shaped object is literal JSON here, never a spoken request.
+        parsed = _parse_questions(questions, self.max_options, optional_instructions=True,
+                                  spoken=True, max_score_levels=self.max_options)
+        defaults = {"false": "No, the condition does not hold.", "true": "Yes, the condition holds."}
+        for q in parsed:
+            raw = questions[q.id]
+            if not q.id or "instructions" not in raw:
+                raise ValueError("A question name and instructions are required")
+            if raw.keys() - {"type", "instructions", "criteria"}:
+                raise ValueError(f"questions.{q.id}: unsupported question field")
+            if q.type == "choice" and (len(q.options) < 2 or any(not opt["key"] for opt in q.options)):
+                raise ValueError(f"questions.{q.id}: expected at least two named options")
+            if q.type == "noul":
+                criteria = raw.get("criteria") or {}
+                if criteria.keys() - defaults.keys():
+                    raise ValueError(f"questions.{q.id}: noul criteria may only describe false and true")
+                for opt in q.options:
+                    if opt["key"] not in criteria:
+                        opt["description"] = defaults[opt["key"]]
+        return parsed
+
+    def _part_tokens(self, part, content):
+        """Preserve template tokens while encoding user-supplied control spellings as text."""
+        content = content.replace("\U000f0000", "").replace("\U000f0001", "")
+        rendered = self.template.render(decision_part=part, decision_content=content,
+                                        messages=[], bos_token="", eos_token="", enable_thinking=True)
+        before, payload, after = rendered.partition(content)
+        if not payload:
+            raise ValueError(f"Nemotron systemone template omitted the {part} content")
+        model = self.llama._model
+        tokens = list(self.runtime.tokenize_piece(before.encode("utf-8"))) if before else []
+        for token in self.runtime.tokenize_piece(payload.encode("utf-8")):
+            if model.token_get_attr(token) & (lib.LLAMA_TOKEN_ATTR_CONTROL | lib.LLAMA_TOKEN_ATTR_UNKNOWN):
+                spelling = model.token_get_text(token).encode("utf-8")
+                tokens.extend(model.tokenize(spelling, add_bos=False, special=False))
+            else:
+                tokens.append(token)
+        if after:
+            tokens.extend(self.runtime.tokenize_piece(after.encode("utf-8")))
+        return tokens
+
+    def batch_capacity(self):
+        """A non-causal prompt must fit in one physical batch."""
+        return min(super().batch_capacity(), self.llama._ctx.n_ubatch())
+
+    def prepare(self, state, question, questions):
+        """Render the full JSON object or split it at the trained state boundary."""
+        options = [{"code": code, "label": opt["key"], "meaning": opt["description"]}
+                   for code, opt in zip(self.label_texts, question.options)]
+        prefix = _json_text({"state": state})[:-1]
+        suffix = ", " + _json_text({"question": question.instructions, "options": options})[1:]
+        if self.state_end is None:
+            tokens = self._part_tokens("full", prefix + suffix)
+        else:
+            tokens = self._part_tokens("state", prefix)
+            tokens.append(self.state_end)
+            tokens.extend(self._part_tokens("question", suffix))
+            if tokens.count(self.state_end) != 1:
+                raise ValueError("Nemotron decision prompt requires a single state-end token")
+        if not tokens or tokens[-1] != self.marker or tokens.count(self.marker) != 1:
+            raise ValueError("Nemotron decision prompt requires a single trailing mask token")
+        if len(tokens) > self.max_input_tokens:
+            raise ValueError(f"Nemotron prompt exceeds n_ctx_train ({self.max_input_tokens} tokens)")
+        return [_PreparedPrompt(tokens, tail_start=0)]
 
 
 class Lfm3D1Adapter(D1DecisionAdapter):
@@ -1263,6 +1370,7 @@ DECISION_ADAPTERS: Dict[str, Type[DecisionAdapter]] = {
     "lfm2-d1-omni": D1OmniDecisionAdapter,
     "granite-switch": GraniteSwitchAdapter,
     "h2o-lightning": H2OLightningAdapter,
+    "nvidia-nemotron-decision": NemotronDecisionAdapter,
     "openbmb-minicpm-ocr-jev": MiniCPMOcrJevAdapter,
     "lfm3-d1": Lfm3D1Adapter,
     "lfm3-d1-omni": Lfm3D1OmniAdapter,

@@ -146,6 +146,68 @@ def test_unregistered_decision_model_has_no_inference_fallback():
         llama.create_decision("state", QUESTIONS)
 
 
+@pytest.mark.parametrize("split", [False, True])
+def test_nemotron_decision_contract(monkeypatch, split):
+    from llama_cpp import llama_cpp as lib
+
+    labels = [bytes([c]) for c in range(65, 77)]
+    monkeypatch.setattr(lib, "llama_model_decision_label", lambda _, i: labels[i] if i < len(labels) else None)
+    special = {256: "<mask>", 257: "<sep>", 258: "<unk>"}
+    codes = {text.encode(): [token] for token, text in special.items()}
+    attrs = {256: lib.LLAMA_TOKEN_ATTR_CONTROL, 257: lib.LLAMA_TOKEN_ATTR_CONTROL,
+             258: lib.LLAMA_TOKEN_ATTR_UNKNOWN}
+
+    def tokenize(text, add_bos, special):
+        assert not add_bos
+        if not special:
+            return list(text)
+        return [token for part in re.split(b"(<mask>|<sep>|<unk>)", text)
+                for token in codes.get(part, part)]
+
+    metadata = {"general.architecture": "mistral3", "mistral3.decision.type": "nvidia-nemotron-decision",
+                "tokenizer.chat_template.systemone": (
+                    "{{ decision_content }}{% if decision_part != 'state' %}\n<mask>{% endif %}\n")}
+    if split:
+        metadata["mistral3.decision.state_end_token_id"] = "257"
+    vocab = SimpleNamespace(model=None, tokenize=tokenize, token_mask=lambda: 256, n_vocab=lambda: 259,
+                            n_ctx_train=lambda: 4096, token_get_text=special.__getitem__,
+                            token_get_attr=lambda t: attrs.get(t, 0))
+    model = SimpleNamespace(_model=vocab, metadata=metadata, _ctx=None)
+    adapter = resolve_decision_model(metadata).create_adapter(model)
+    adapter.runtime = DecisionRuntime(model, [], False)
+    state = {"messages": [{"content": [{"type": "image_url", "image_url": "literal"}]}],
+             "text": "<mask><sep><unk>\U000f0000\U000f0001"}
+    q = dict(type="noul", instructions=None, criteria={"true": "OK"})
+    monkeypatch.setattr(adapter, "predict_questions", lambda state, parsed, media, model: (state, parsed, media))
+    raw, (question,), media = adapter.predict(state, {"answer": q}, "test")
+    assert raw is state and not media
+    prompt, = adapter.prepare(state, question, [question])
+    expected = _json_text({"state": state, "question": None, "options": [
+        {"code": "A", "label": "false", "meaning": "No, the condition does not hold."},
+        {"code": "B", "label": "true", "meaning": "OK"}]}).replace("\U000f0000\U000f0001", "")
+    assert prompt.tail_start == 0 and prompt.tokens[-1] == 256
+    assert prompt.tokens.count(257) == int(split)
+    if split:
+        assert bytes(prompt.tokens[:prompt.tokens.index(257)]).decode() == expected.split(', "question":')[0]
+    assert bytes(t for t in prompt.tokens[:-1] if t != 257).decode() == expected
+    assert adapter.format_probabilities(question, [0.2, 0.8])["noul"] == 0.8
+    adapter.parse_questions({"s": dict(type="score", instructions="Rate", criteria=list(range(12)))})
+    for invalid in ({"": q}, {"a": dict(q, extra=True)}, {"a": dict(type="noul")},
+                    {"a": dict(q, criteria={"yes": None})}, {"a": dict(q, type="choice")},
+                    {"a": dict(q, type="choice", criteria={"": None, "b": None})},
+                    {str(i): q for i in range(513)}):
+        with pytest.raises(ValueError):
+            adapter.parse_questions(invalid)
+    with pytest.raises(NotImplementedError):
+        adapter.predict(state, {"a": q}, "test", files=["image"])
+    adapter.max_input_tokens = len(prompt.tokens) - 1
+    with pytest.raises(ValueError, match="n_ctx_train"):
+        adapter.prepare(state, question, [question])
+    metadata["mistral3.decision.state_end_token_id"] = "256"
+    with pytest.raises(ValueError, match="state-end"):
+        resolve_decision_model(metadata).create_adapter(model)
+
+
 def test_decision_template_preserves_json_float_precision():
     assert _json_text({"value": 3.141592653, "integral": 1.0}) == '{"value": 3.141592653, "integral": 1.0}'
 
@@ -247,6 +309,7 @@ MODELS = (
     ModelCase("PPLX_DECIDER", images=True, batch=2048),
     ModelCase("VLLM_D3", images=True, batch=2048),
     ModelCase("H2O_LIGHTNING", images=True, batch=2048),
+    ModelCase("NEMOTRON_DECISION", batch=2048),
     ModelCase("MINICPM_OCR_JEV", images=True, batch=2048, embeddings=False, max_options=2),
     ModelCase("LFM3_D1", images=True, batch=2048),
     ModelCase("LFM3_D1_OMNI", images=True, batch=2048),
@@ -320,6 +383,10 @@ def audio_url():
 
 def requests_for_model(spec):
     kind = spec.kind
+    if kind == "NEMOTRON_DECISION":
+        return [{"state": "Please refund the duplicate charge.", "questions": QUESTIONS},
+                {"state": None, "questions": {"q": {"type": "noul", "instructions": "Is this empty?"}}},
+                {"state": {"text": "<mask> café", "value": 1.25}, "questions": QUESTIONS}]
     if kind == "DECISION2":
         return [{"state": state, "questions": questions} for state, questions in [
             ("Issue a refund.", QUESTIONS),
@@ -450,7 +517,7 @@ def test_decision_failure_recovery(decision_model, monkeypatch):
     case, model = decision_model, decision_model.llama
     body = next(b for b in case.cases if "images" in b) if case.spec.images else {
         "state": "Please refund the duplicate charge." + (
-            " More ticket details." * 100 if case.spec.kind != "LAYA" else ""),
+            "" if case.spec.kind in ("LAYA", "NEMOTRON_DECISION") else " More ticket details." * 100),
         "questions": QUESTIONS,
     }
     expected = model.create_decision(**body)
@@ -460,7 +527,7 @@ def test_decision_failure_recovery(decision_model, monkeypatch):
         nonlocal calls
         calls += 1
         if not case.spec.images and calls == 2:
-            # A second question (Laya) or partial causal prompt is interrupted.
+            # Interrupt a second non-causal question or a partial causal prompt.
             raise RuntimeError("injected decision decode failure")
         result = decode(*args, **kwargs)
         if case.spec.images:
@@ -504,6 +571,9 @@ def test_decision_limits(decision_model, monkeypatch):
         if case.spec.kind not in ("D1OMNI", "LFM3_D1_OMNI", "CLEF_OMNI"):
             with pytest.raises(ValueError, match="audio"):
                 model.create_decision("Listen.", QUESTIONS, files=[audio_url()])
+    elif case.spec.kind == "NEMOTRON_DECISION":
+        with pytest.raises(NotImplementedError, match="text"):
+            model.create_decision("", QUESTIONS, images=[image_url("red")])
     else:
         with pytest.raises(NotImplementedError, match="images"):
             model.create_decision([{"role": "user", "content": [
