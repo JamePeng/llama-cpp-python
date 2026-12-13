@@ -2111,13 +2111,39 @@ class Llama:
         reasoning_start_in_prompt: bool = False,
         reasoning_start_max_tokens: Optional[int] = 32,
     ) -> Generator[int, Optional[Sequence[int]], None]:
-        """Create a generator of tokens from a prompt.
+        """Yield one token ID at a time from a tokenized prompt.
+
+        The caller must limit the output length and check for end-of-generation
+        (EOG) tokens. Use create_completion() for automatic EOG handling and a
+        max_tokens limit. Decode the collected IDs together because a UTF-8
+        character can span multiple tokens.
 
         Examples:
-            >>> llama = Llama("models/ggml-7b.bin")
-            >>> tokens = llama.tokenize(b"Hello, world!")
-            >>> for token in llama.generate(tokens, top_k=40, top_p=0.95, temp=1.0, repeat_penalty=1.0):
-            ...     print(llama.detokenize([token]))
+            With a text-generation model already loaded as `llm` for inference:
+
+            >>> from contextlib import closing
+            >>> from itertools import islice
+            >>> from llama_cpp import llama_model_get_vocab, llama_vocab_is_eog
+            >>> vocab = llama_model_get_vocab(llm.model)
+            >>> prompt = llm.tokenize(b"def fibonacci(n):")
+            >>> stream = llm.generate(
+            ...     tokens=prompt,
+            ...     temp=0.2,
+            ...     top_k=40,
+            ...     top_p=0.95,
+            ...     min_p=0.05,
+            ...     repeat_penalty=1.05,
+            ...     penalty_last_n=64,
+            ...     seed=42,
+            ...     reset=True,
+            ... )
+            >>> output = []
+            >>> with closing(stream):
+            ...     for token in islice(stream, 64):
+            ...         if llama_vocab_is_eog(vocab, token):
+            ...             break
+            ...         output.append(token)
+            >>> print(llm.detokenize(output).decode("utf-8", errors="replace"))
 
         Args:
             tokens: The prompt tokens to evaluate.
@@ -2148,7 +2174,8 @@ class Llama:
             adaptive_target: Adaptive-p target probability (0.0 to 1.0, negative = disabled).
             adaptive_decay: Adaptive-p decay rate (0.0 to 0.99).
             use_infill: Activate specialized fill-in-the-middle sampler.
-            ignore_eos: If True, ignore the End-of-Sequence token.
+            ignore_eos: Controls the EOG check in create_completion(). When calling
+                generate() directly, handle EOG tokens yourself regardless of this flag.
             logit_bias: Dictionary mapping token IDs to their bias values.
             logits_processor: List of custom Python callbacks to modify logits in-place.
             stopping_criteria: List of custom callbacks to halt generation dynamically.
