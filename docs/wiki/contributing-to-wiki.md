@@ -115,6 +115,33 @@ Keep empty placeholders out of navigation. Resolve relative Markdown links
 from the file containing them. Avoid local filesystem URLs and double-bracket
 wiki links.
 
+### Generate the GitHub Wiki home page
+
+Keep relative links in [`docs/wiki/index.md`](index.md). From the repository
+root, run the [index generator](../../scripts/generate_wiki_index.py) with
+Python 3.9 or later. It uses only the standard library.
+
+```sh
+python scripts/generate_wiki_index.py
+```
+
+The script prints the path to `index.md` in a new temporary directory.
+Use `-o` or `--output` to choose a file. This PowerShell example writes
+`Home.md` to your desktop.
+
+```powershell
+python scripts/generate_wiki_index.py -o "$HOME\Desktop\Home.md"
+```
+
+The generated copy includes the Wiki logo and welcome message. It points
+cross-file links to GitHub's `main` branch and preserves page anchors,
+external links and code blocks. If a local target is missing or empty, or
+a heading cannot be found, correct the source link and run the script again.
+
+Publishing is manual. Once the linked files are on `main`, open the
+[GitHub Wiki home page](https://github.com/JamePeng/llama-cpp-python/wiki),
+select **Edit**, paste the generated Markdown, preview it and save.
+
 ## 5. Review the change
 
 For a new or changed workflow, read the linked section on its own.
