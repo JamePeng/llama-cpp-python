@@ -4961,11 +4961,11 @@ prompt: The prompt to generate text from.
         return self._model.n_embd_out()
 
     def n_layer(self) -> int:
-        """Return the n_layer value."""
+        """Return the number of model layers excluding NextN prediction layers."""
         return self._model.n_layer()
 
     def n_layer_nextn(self) -> int:
-        """Return the n_layer_nextn value."""
+        """Return the number of NextN prediction layers declared by the model."""
         return self._model.n_layer_nextn()
 
     def n_layer_swa(self) -> int:
@@ -4973,11 +4973,11 @@ prompt: The prompt to generate text from.
         return self._model.n_layer_swa()
 
     def n_head(self) -> int:
-        """Return the head size."""
+        """Return the number of attention heads in the first layer."""
         return self._model.n_head()
 
     def n_head_kv(self) -> int:
-        """Return the head_kv size."""
+        """Return the number of key/value heads in the first layer."""
         return self._model.n_head_kv()
 
     def n_swa(self) -> int:
@@ -4985,7 +4985,7 @@ prompt: The prompt to generate text from.
         return self._model.n_swa()
 
     def n_params(self) -> int:
-        """Returns the total number of parameters in the model"""
+        """Return the total number of model parameters."""
         return self._model.n_params()
 
     def n_vocab(self) -> int:
@@ -5024,8 +5024,8 @@ prompt: The prompt to generate text from.
         """Return the mask token."""
         return self._model.token_mask()
 
-    def pooling_type(self) -> str:
-        """Return the pooling type."""
+    def pooling_type(self) -> int:
+        """Return the context's resolved LLAMA_POOLING_TYPE_* value."""
         return self._ctx.pooling_type()
 
     @staticmethod
