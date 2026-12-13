@@ -2,7 +2,7 @@
 title: MTMD ctypes Bindings
 module_name: llama_cpp.mtmd_cpp
 source_file: llama_cpp/mtmd_cpp.py
-last_updated: 2026-12-12
+last_updated: 2026-12-13
 version_target: "latest"
 ---
 
@@ -60,6 +60,20 @@ succeeds, pass `mtmd_get_output_embd(ctx)` directly to the decode helper.
 The returned buffer already includes the padding.
 
 ## Media decoding options
+
+In 0.4.11, MTMD switched from `stb_image` to Wuffs for JPEG, PNG, GIF and
+BMP. The ctypes signatures and media detection order stayed the same.
+After checking for audio, the helpers try the image decoder.
+
+- `mtmd_helper_get_media_meta` reads the image dimensions without decoding a full RGB bitmap.
+- `mtmd_helper_bitmap_init_from_file` and `mtmd_helper_bitmap_init_from_buf` decode to RGBA, then discard alpha to preserve the previous RGB values. For a transparent image, this differs from the [default chat loader](LlamaMultimodal.md#image-inputs), which composites a background first.
+
+If Wuffs cannot read the input, MTMD checks for WebP. It decodes WebP as
+a single image using FFmpeg when built with `MTMD_VIDEO`. Put `ffmpeg` and
+`ffprobe` on `PATH` or set `options.video_params.ffmpeg_bin_dir`. Builds
+without built-in video support can use a custom decoder for WebP.
+Other unrecognized inputs fall through to video detection, so an unsupported
+still image may be classified as video or rejected.
 
 Start with the native defaults and set only the options you need. For example,
 to decode video frames at their stored dimensions and resample separate audio

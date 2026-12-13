@@ -3,7 +3,7 @@ title: Llama Class
 module_name: llama_cpp.llama
 source_file: llama_cpp/llama.py
 class_name: Llama
-last_updated: 2026-12-12
+last_updated: 2026-12-13
 version_target: "latest"
 ---
 
@@ -241,21 +241,32 @@ a window of 512 tokens. Use `n_ctx_seq()` for the context capacity of one sequen
 
 ### `create_decision`
 
-Use `result = llm.create_decision(state, questions)` with a SystemOne decision
-GGUF. The GGUF metadata selects the scoring head. Pass the optional arguments
-`model`, `files`, `images` and `audio` by keyword. All four default to `None`.
-The optional `model` argument sets the response label. A GGUF without decision
-metadata raises `NotImplementedError` when you call this method.
+With a SystemOne decision GGUF loaded, pass the input as `state` and a
+dictionary of named questions as `questions`. Each name identifies the
+corresponding entry in `result["answers"]`.
 
-Each key in `questions` identifies an entry in `result["answers"]`. Use
-`choice` for a selected option and its probabilities, `score` for ordered
-criteria, or `noul` for the probability that a statement holds.
+```python
+result = llm.create_decision(
+    state="I was charged twice. Please refund the duplicate.",
+    questions={
+        "refund": {"type": "noul", "instructions": "Is the customer requesting a refund?"}
+    },
+)
+print(result["answers"]["refund"]["noul"])
+```
+
+Use `noul` for the probability that a statement holds, `choice` to select
+an option, or `score` to rate the input against ordered criteria.
 `result["usage"]["input_tokens"]` counts tokens across all evaluated prompts.
 The output token count is zero.
 
-For media, load a matching projector with `mmproj_path`. See
-[multimodal decisions](../modules/LlamaMultimodal.md#multimodal-decisions)
-and [supported decision models](../../../examples/decision_examples/README.md).
+The GGUF metadata selects the scoring head. Missing decision metadata raises
+`NotImplementedError`. The optional `model` keyword sets the response label.
+
+- See [SystemOne decision examples](../../../examples/decision_examples/README.md)
+  for supported models, question formats and batch limits.
+- See [multimodal decisions](../modules/LlamaMultimodal.md#multimodal-decisions)
+  for projector setup with `mmproj_path` and media inputs via `files`, `images` or `audio`.
 
 ### `create_chat_completion`
 

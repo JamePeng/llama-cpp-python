@@ -1519,6 +1519,7 @@ and read them from the same `answers` object. Call `llm.close()` when finished.
 | GGUF decision type | Inputs and model-specific behavior |
 | --- | --- |
 | `laya`, `lev`, `kev`, `nimble`, `granite-switch`, `vllm-decision2` | Text or structured JSON state. |
+| `nvidia-nemotron-decision` | NVIDIA Nemotron 3.5 Decision 8B. Text or JSON state, including `None`. Each question runs in one bidirectional batch. [Input requirements](examples/decision_examples/README.md#nemotron-decision) |
 | `openjev`, `pplx-decider`, `vllm-d3`, `h2o-lightning`, `lfm2-d1` | Text and images. |
 | `clef` | Scores all questions in one pass. Media support depends on the projector and decoder. |
 | `cloudflare-clef-omni` | Text, images and audio. Images precede audio clips, with input order preserved within each kind. |
@@ -1546,6 +1547,11 @@ models. Depending on the model and its multimodal projector (`mmproj`), inputs
 can include images, audio, and video in addition to text. Video is implemented
 as timestamped image-frame sampling through the llama.cpp MTMD helper and
 therefore requires a vision-capable projector plus `ffmpeg` and `ffprobe`.
+
+**Image inputs since 0.4.11.** MTMD switched from `stb_image` to Wuffs for
+image metadata and RGB decoding. The default chat handler still uses Pillow
+to convert images to JPEG. For [direct MTMD input](docs/wiki/modules/LlamaMultimodal.md#image-inputs),
+use JPEG, PNG, GIF or BMP. Raw WebP requires a video decoder.
 
 For Qwen3.5 image chat with speculative decoding, see
 [MTP image chat](#qwen35-image-chat-with-mtp) for a runnable GPU example and an
@@ -1996,7 +2002,8 @@ def image_to_base64_data_uri(
     """
     Convert a local image file to a base64-encoded data URI with the correct MIME type.
 
-    Supports 20+ image formats (PNG, JPEG, WebP, AVIF, BMP, ICO, TIFF, etc.).
+    Supports MIME type detection for 20+ image formats (PNG, JPEG, WebP,
+    AVIF, BMP, ICO, TIFF, etc.) while preserving the original image format.
 
     Args:
         file_path: Path to the image file on disk.

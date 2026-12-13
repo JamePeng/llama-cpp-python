@@ -2,7 +2,7 @@
 title: Llama Multimodal
 module_name: llama_cpp.llama_multimodal
 source_file: llama_cpp/llama_multimodal.py
-last_updated: 2026-12-12
+last_updated: 2026-12-13
 version_target: "latest"
 ---
 
@@ -72,6 +72,22 @@ same GGUF. Create a separate handler for each model instance.
 
 Keep the pair open until the response stream finishes. Use one pair per
 concurrent generation and close a manually created handler before its model.
+
+### Image inputs
+
+Starting with 0.4.11, MTMD uses Wuffs in place of `stb_image`. The input
+path determines which decoder sees the original file.
+
+| Input | Processing |
+| --- | --- |
+| Default chat `image_url` | Pillow opens the image, composites transparency onto a light or dark background when needed, and sends RGB JPEG bytes to MTMD. |
+| `tokenize()`, `tokenize_parts()` or image-capable `create_decision()` | MTMD receives the original encoded image. Wuffs reads JPEG, PNG, GIF and BMP. WebP goes through the [video decoder](MTMDCppBindings.md#media-decoding-options) as a single frame. |
+
+For example, a WebP file that Pillow can open works in chat without FFmpeg.
+Passing the same WebP bytes directly to MTMD requires a video decoder.
+For TGA, PSD, HDR or binary PPM/PGM files previously read by `stb_image`,
+convert the image to PNG or JPEG before direct input. Changing the MIME
+type or file extension alone leaves the encoded bytes unchanged.
 
 ### Tokenize and encode
 
