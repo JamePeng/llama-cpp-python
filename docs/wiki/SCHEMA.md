@@ -5,17 +5,21 @@
 - **Author**: JamePeng
 - **Maintainer**: Human and LLM-assisted documentation workflow
 - **Project**: [llama-cpp-python](https://github.com/JamePeng/llama-cpp-python) wiki
-- **Last Modified**: 2026-09-15
+- **Last Modified**: 2026-12-13
 - **Version Target**: current checked-out source
-- **Schema Version**: 0.5
+- **Schema Version**: 0.6
 
 ## Purpose and scope
 
-The wiki helps readers choose APIs, configure them correctly, understand their
-behavior, and handle their limits. This schema defines page ownership, coverage,
-and writing conventions. The [contribution guide](contributing-to-wiki.md)
-describes the editing workflow; the [index](index.md) is the single place to
-maintain the wiki directory, page inventory, navigation, and completion status.
+The Wiki helps users discover changes and build workflows, including people
+who rely on an AI coding assistant to write Python. A reader should be able
+to choose a guide by goal, gather the required files and recognize a useful
+result. An assistant reading that guide should be able to identify the public
+API, connect its inputs and outputs and handle errors without guessing.
+
+This schema defines page ownership, coverage and writing conventions. The
+[contribution guide](contributing-to-wiki.md) describes the editing workflow.
+The [index](index.md) connects tasks to guides and lists completed pages.
 
 Write in English, including example comments, unless requested otherwise. Lead
 with what the reader can do and which API to use. Explain internal details when
@@ -48,15 +52,19 @@ when one exists. Distinguish unsupported behavior from deliberate design choices
 
 ## Page ownership
 
-Organize pages by the reader's task rather than mirroring source files. Consult
-the index for page locations; do not duplicate directory trees or page inventories
-in individual guides. Keep only cross-references relevant to the page's subject.
+Organize pages by the reader's task. The [contribution guide](contributing-to-wiki.md#1-choose-where-the-change-belongs)
+maps common changes to page types. [Quick Navigation](index.md#quick-navigation)
+describes each page by topic. [Completed pages](index.md#completed-pages)
+provides direct file links for readers and coding assistants. Both sections
+cover the same pages. Reading paths may link to a subset for a specific task.
 
 For a module with multiple classes, start with an overview. Split out a class
 when it is a substantial public API, configuration surface, or extension point.
 Keep small helpers on the module page. API references own signatures and
 contracts; feature guides own workflows and cross-API choices. Link between them
-instead of duplicating whole explanations.
+instead of duplicating whole explanations. Keep shared calls and response
+formats in the core reference. Model-specific setup, limits and tuning belong
+in the relevant example or the README alongside the runnable code.
 
 ## Metadata
 
@@ -81,6 +89,25 @@ reviewed, changed pages that have it; do not refresh untouched pages. `latest`
 means the checked-out source reviewed, not every released package. Use one clear
 H1 for page content.
 
+## Version notes
+
+Use short notes next to a public API when availability or behavior affects
+how a reader writes or upgrades code. Use the first verified Python package
+version for each change.
+
+| Label | Include |
+| --- | --- |
+| **Added in X.Y.Z** | The new entry point or option and what it enables. |
+| **Changed in X.Y.Z** | The previous behavior, current behavior and any action callers need to take. |
+| **Deprecated in X.Y.Z** | The supported replacement and any known migration steps. |
+| **Removed in X.Y.Z** | The replacement or remaining alternatives in the migration guide or changelog. |
+
+Use **Unreleased** for confirmed changes awaiting release. If the first
+release is unknown, describe current behavior and flag the uncertainty in
+review notes. A vendor commit, working-tree version or `last_updated` date
+alone cannot establish package availability. Group changes with the same
+version and effect under one note.
+
 ## Page coverage
 
 These are coverage requirements where applicable, not mandatory heading names or
@@ -92,6 +119,13 @@ deprecation and migration notes only when relevant.
 Open with purpose, public or internal status, the recommended entry point, and
 its relationship to nearby APIs. Cover construction, important public state,
 methods, lifecycle, errors, and related guides.
+
+Document a base class once for shared behavior and extension points. Describe
+overrides, extra requirements and model-specific exceptions on the subclass
+or example page. Link back to inherited behavior. Group related accessors in
+a compact table. Add a usage note or snippet when the order of calls, state
+changes, cleanup or result interpretation would otherwise be unclear.
+See the [API review checklist](contributing-to-wiki.md#2-check-api-coverage-and-changes).
 
 Preserve positional-only `/`, keyword-only `*`, and defaults in signatures.
 Distinguish writable configuration, read-only properties, and per-request state.
@@ -113,6 +147,13 @@ precedence. Do not list every private variable.
 Start with the task and a useful entry point or minimal example. Explain API
 choices, prerequisites, configuration semantics, workflow, results, and limits.
 Use a decision table when different APIs or modes solve different needs.
+
+For a workflow with multiple steps, show what passes between them. Name
+the returned field, its type or file format, and any conversion the next
+call needs. For example, a non-streaming chat response with structured
+JSON contains text in `response["choices"][0]["message"]["content"]`.
+Use `json.loads()` on that string before reading its fields. Explain how
+to check one result before moving on to batching or automation.
 
 Attribute restrictions to the responsible layer: converter, sampler, chat
 handler, native build, or model. For performance changes, identify the affected
@@ -165,15 +206,17 @@ Distinguish three kinds of code blocks:
 - **Signature or conceptual sketch**: clearly labeled reference or pseudocode,
   never described as executable validation.
 
-Use portable placeholders such as `./model.gguf`, not contributor-specific
-absolute paths. State model, tokenizer, chat format, multimodal asset, or backend
+Use portable placeholders such as `/path/to/model/model.gguf` and
+`/path/to/reference.wav`. State model, tokenizer, chat format, multimodal asset, or backend
 requirements where relevant. Use the cleanup mechanism actually supported by the
 API. Label shell blocks appropriately for PowerShell, Bash, or another shell.
 
-Write direct explanations: the action, its result, and the condition that changes
-that result. Use tables for comparisons and lists for parallel choices or steps.
-Avoid repeated warnings, empty headings, and broad claims such as “all models”
-when only particular configurations are established.
+Explain the action, its result and the condition that changes that result.
+Use consecutive heading levels, consistent method names in backticks and
+blank lines around lists, tables and fenced code. Keep comparable values in
+short table cells and move longer explanations below the table. Use one
+example for a shared pattern and cross-link it from related sections.
+Avoid repeated warnings, empty headings and unsupported claims about all models.
 
 ## Links and navigation
 
@@ -204,8 +247,9 @@ Before finalizing a change:
    A documentation-only edit does not automatically require model inference.
 5. Synchronize affected navigation without rewriting unrelated pages or dates.
 
-Keep test links, local test paths, execution records, and machine-specific
-benchmark tables out of wiki pages. Describe user-facing behavior and performance
-scope there; keep validation evidence and measured results in review notes or
-commit descriptions when relevant. Never claim checks or execution that were
-not performed.
+Keep test links, local paths, execution logs and regression counts in review
+notes or commit descriptions. A worked example may include a reproducible
+comparison when it helps readers choose a configuration. Follow the
+[example guidelines](contributing-to-wiki.md#3-make-examples-usable) and
+limit conclusions to the measured setup. Never claim checks or execution
+that were not performed.

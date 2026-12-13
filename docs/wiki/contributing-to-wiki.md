@@ -1,126 +1,153 @@
-# Contributing to the LLM Wiki
+# Contributing to the llama-cpp-python Wiki
 
-Help readers choose the right API, use it correctly, and understand its limits.
-Human and LLM contributions follow the same source verification standards. The
-[wiki schema](SCHEMA.md) defines coverage, metadata, and writing conventions;
-this guide describes how to apply them.
+Write for someone who knows the result they want and may use a coding
+assistant to build it. Use everyday language for the goal and exact API
+names for the implementation. Find the closest page in
+[Quick Navigation](index.md#quick-navigation), then search for the API name
+or setting in the repository. Keep the full explanation in one place and
+link to it from other pages.
 
-## 1. Establish scope and evidence
+The [schema](SCHEMA.md) defines page coverage and metadata. This guide
+covers editing and review for both human and LLM contributors. Write in
+English unless the task calls for another language.
 
-Read the page, its related guide or API reference, and the relevant checked-out
-source before editing. Follow calls into helpers or the vendored native code
-when they determine documented behavior.
+## 1. Choose where the change belongs
 
-Identify the changed user-visible contracts: signatures, defaults, results,
-validation stages, ownership, supported modes, or fallbacks. Distinguish Python
-implementation from native availability and model requirements. An upstream
-patch, enum declaration, or accepted parameter does not alone prove usable
-support in this checkout or an installed package.
+| What changed? | Where to document it |
+| --- | --- |
+| A public `Llama` method, argument, default or return value | [Core API](core/Llama.md). Show the common call and how to read its result. |
+| A handler, configuration class or extension point | The relevant [module reference](index.md#modules). Explain lifecycle, ownership, reuse and per-request overrides. |
+| A native binding or ABI requirement | The [llama.cpp](modules/LlamaCppBindings.md) or [MTMD](modules/MTMDCppBindings.md) bindings page. Describe the Python-visible effect and any rebuild requirement. |
+| A workflow spanning several APIs | A [feature guide](index.md#feature-guides). Explain which approach to choose and what changes the result. |
+| A particular model, projector, template or launch command | The closest [example](index.md#examples) or the README beside the runnable code. Keep model-specific limits there. |
+| A build step or a runtime symptom | [Installation](install.md) for setup, [troubleshooting](troubleshooting.md) for diagnosis and recovery. |
+| A discovery or upgrade note | The project [README](../../README.md) for the entry point or [changelog](../../CHANGELOG.md) for the version and migration impact. Link to the maintained guide. |
 
-For a correction, verify the disputed behavior directly. Do not preserve an old
-claim merely because other pages repeat it. Label implementation inferences and
-their basis; omit unsupported claims.
+**Example.** A user wants to ask a second question about a photo. Show how
+to keep the image and the first reply in [conversation history](modules/LlamaMultimodal.md#follow-up-questions-about-the-same-media).
+Keep projector choices in the [model example](examples/vision/vision-qwen.md)
+and the shared request and response format in [`create_chat_completion()`](core/Llama.md#create_chat_completion).
 
-## 2. Choose the page and structure
+Extend an existing section when readers follow the same steps. Give a
+separate page to a task with its own setup, workflow and failure modes.
+When splitting a long page, keep a short entry point and update links to
+the moved headings. Check for a matching placeholder before creating a file.
 
-Use class or module pages for API contracts, feature guides for workflows, and
-example pages for runnable starting points. Keep a module overview for related
-classes; split out substantial public APIs or extension points when useful.
-Link to shared explanations instead of duplicating them.
+## 2. Check API coverage and changes
 
-Lead with the task, recommended API, and important prerequisites. Choose headings
-that fit the content; the schema requires relevant coverage, not identical
-sections on every page. Omit empty deprecation or best-practice sections.
+Start with the affected modules. Compare the current source with both the
+Wiki and the last relevant release or reviewed revision. The first comparison
+finds missing or stale coverage. The second shows what actually changed.
 
-Use the [reference patterns](SCHEMA.md#reference-patterns-from-completed-pages)
-for examples of clear structure, then verify behavioral details against current
-source. Write in English unless requested otherwise.
+| Review | What to check |
+| --- | --- |
+| Classes | Compare public exports and extension points with the classes covered by the Wiki. |
+| Members | Check constructors, methods and properties for additions, removals, renames and changes to parameters, defaults or returns. |
+| Behavior | Check prerequisites, state changes, ownership, errors and fallbacks even when the signature is unchanged. |
+| Affected pages | Search for both old and new names. Correct obsolete calls, tables and links. |
 
-## 3. Document the contract precisely
+A name match is a starting point. A method used in a snippet may still lack
+an explanation. Check aliases and inherited members before marking an API
+as removed. Record unrelated gaps separately in review notes.
 
-Keep defaults and positional-only or keyword-only markers in signatures. Use
-parameter tables for types, defaults, units, sentinel values, and interactions.
-Distinguish writable settings from read-only properties. Document private state
-only when it explains user-visible behavior, and label it internal.
+Trace native features through the Python wrapper and checked-out vendor
+implementation. For example, the [chat image loader](modules/LlamaMultimodal.md#image-inputs)
+can convert a file before the [native decoder](modules/MTMDCppBindings.md#media-decoding-options)
+sees it. State any required library build or model separately.
 
-Explain what a fallback loses, when validation happens, and which layer imposes
-a restriction. Avoid turning partial keyword support into a claim of complete
-standards compliance. State whether a performance change affects setup,
-conversion, or generation, and how long any cache lives.
+### Verify the version
 
-Use frontmatter for new class and module references. Preserve existing metadata
-conventions and update `last_updated` on reviewed, changed pages that have it.
-Feature, example, and index pages do not need metadata added solely for uniformity.
-See the [metadata policy](SCHEMA.md#metadata) for field and date semantics.
+For a change that affects callers, identify the first package release that
+shipped it. Check the release history and the source at that revision. Use
+the [version conventions](SCHEMA.md#version-notes) beside the affected API.
+When filling a historical gap, keep the original release date separate from
+the page review date.
 
-## 4. Make examples usable
+## 3. Make examples usable
 
-Runnable examples need imports, setup, use, cleanup, and stated prerequisites.
-Focused snippets may assume existing objects, but name those assumptions before
-the code. Label signatures and conceptual sketches separately.
+Choose the shortest explanation that lets a reader use a method correctly.
 
-This standalone completion script requires an installed package with a working
-native library and a compatible text-generation GGUF model at `./model.gguf`:
+| Reader's question | Suggested format |
+| --- | --- |
+| What does this accessor return? | One row in a grouped table with the value, units and any special cases. |
+| When could this call fail or change later calls? | A short note next to the method with the trigger, consequence and remedy. |
+| How do I combine calls or inspect a result? | One focused snippet showing the order and the relevant output. |
+| Which settings work for my model? | A link to the model guide or a runnable example with its prerequisites. |
+
+A runnable example includes imports, setup, a call, result inspection and
+cleanup. Name the required model, extra assets, dependencies and shell.
+Use portable paths such as `/path/to/model/model.gguf` and
+`/path/to/reference.wav`. Use the cleanup method the API supports.
+
+A focused snippet can assume an existing object. This one uses a
+text-generation model already loaded as `llm` and prints the first completion.
 
 ```python
-from contextlib import closing
-
-from llama_cpp import Llama
-
-with closing(Llama(model_path="./model.gguf")) as llm:
-    output = llm.create_completion(prompt="Hello,", max_tokens=32)
-    print(output["choices"][0]["text"])
+result = llm.create_completion(prompt="Hello,", max_tokens=32)
+print(result["choices"][0]["text"])
 ```
 
-Generated text varies with the model and sampling settings. The example uses
-`closing` to call `Llama.close()` when the block exits.
+Label pseudocode explicitly. Link to a maintained script for a full
+application so readers can run the same code the project maintains.
 
-Use portable model paths and explain additional assets or settings where needed.
-Use the lifecycle supported by the API; do not assume every object is a context
-manager. Label platform-specific shell snippets accurately.
+Use tests to verify edge cases. Describe the behavior once in user terms.
+Group repeated test variants by the behavior they establish. Keep test names,
+links to test files, raw logs and regression counts in review notes.
 
-## 5. Update links and navigation
+Include measurements in an example only when they help readers compare options.
+State the baseline, build, hardware, models, inputs, timing boundaries and
+aggregation method. See the [Inkling 2 benchmark conditions](examples/vision/vision-inkling2.md#benchmark-conditions).
 
-Use relative Markdown links, such as `[Llama Grammar](modules/LlamaGrammar.md)`
-from this directory or `[Grammar guide](../features/grammar.md)` from a module
-page. Check target files and anchors; avoid double-bracket wiki syntax and local
-filesystem URLs.
+## 4. Keep navigation current
 
-Maintain the directory, page inventory, and completion status only in the
-[index](index.md). Individual pages should link to relevant topics without
-repeating the wiki directory or page list.
+- **Edit a page.** Follow the [metadata policy](SCHEMA.md#metadata). Update
+  `last_updated` only on reviewed pages that changed. Revise the index
+  description if the page's scope changed.
+- **Add or finish a page.** Include frontmatter for a new class or module
+  reference. Add a description to [Quick Navigation](index.md#quick-navigation)
+  and a clickable relative path to [Completed pages](index.md#completed-pages).
+  Adjust the reading order if helpful. Remove a planned topic only when fully covered.
+- **Move or retire a page.** Repair incoming links, anchors and relative
+  links inside the page. Check the project README and example READMEs too.
 
-When a page becomes complete, update the index: add or revise its
-navigation entry, adjust reading order when useful, update documentation status,
-and remove the matching planned entry if that scope is complete. Do not advertise
-empty placeholders as finished pages or add filler solely to make them nonempty.
+Check that both lists contain the same pages, each listed once per section.
+Keep empty placeholders out of navigation. Resolve relative Markdown links
+from the file containing them. Avoid local filesystem URLs and double-bracket
+wiki links.
 
-## 6. Review and report
+## 5. Review the change
 
-- [ ] Changed claims match the relevant Python and native sources.
-- [ ] API signatures, defaults, returns, and examples agree.
-- [ ] Ownership, prerequisites, errors, fallbacks, and limits are clear where relevant.
-- [ ] Structure and metadata follow the schema without empty boilerplate.
-- [ ] Runnable examples include setup and cleanup; partial snippets state assumptions.
-- [ ] Markdown fences, relative links, anchors, and whitespace have been checked.
-- [ ] Navigation reflects completed content, and unrelated edits are preserved.
-- [ ] Validation reporting distinguishes static checks from executed examples.
+For a new or changed workflow, read the linked section on its own.
 
-Keep test links, local test paths, execution records, and machine-specific
-benchmark tables out of wiki pages. Put relevant evidence in the review summary
-or commit description. Describe performance scope without importing local
-measurement logs. Do not claim model execution when only static checks ran.
+- **As a first-time user**, can I tell what files I need, what to replace,
+  how to run one request and how to recognize success?
+- **As a coding assistant**, can I find the imports, supported version,
+  call order, result fields and cleanup? If a prerequisite is missing,
+  does the guide give me a useful check or a link to the remedy?
 
-## Commit messages
+When a public change affects a workflow, review its guide alongside the
+code change. Check that the task link and upgrade notes still lead users
+to instructions that apply to their version.
 
-Use a concise English subject describing the documentation outcome. Add a body
-when useful to explain scope, a corrected misconception, or validation.
+From the repository root, replace `<baseline>` with the relevant tag or
+commit and substitute the affected file and symbol. Check both names for a rename.
 
-```text
-docs(wiki): clarify grammar ownership and conversion limitations
-docs(wiki): refresh navigation for completed grammar guides
-docs(wiki): align schema and contribution guidance with current conventions
+```sh
+git diff '<baseline>' -- llama_cpp/llama_multimodal.py
+git grep -n -F 'GenericMTMDChatHandler' -- README.md docs/wiki examples
+git diff --check
+git diff --cached --check
 ```
 
-Drafting a commit message does not require staging or committing files. Perform
-repository actions only within the requested task scope.
+- [ ] The Wiki covers public classes and changed members. Examples use current APIs.
+- [ ] Version notes are verified. Historical documentation gaps are identified separately.
+- [ ] Shared APIs stay concise. Usage notes, examples and links cover distinct needs.
+- [ ] Preview the page. Check heading levels, table width, code fences, spacing and links.
+- [ ] Navigation and metadata reflect the edit. Repeated test cases and local logs stay out of the page.
+- [ ] The review summary distinguishes static checks, simulated inputs and real
+      model runs. Report any unverified behavior. A prose edit alone does not
+      require model inference.
+
+For a requested commit message, use a concise English subject describing
+the outcome. See the [commit guide](development/git-commit-generation-agent.md)
+for the full format. Stage or commit files only when requested.

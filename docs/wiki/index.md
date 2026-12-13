@@ -2,12 +2,18 @@
 
 Welcome to the `llama-cpp-python` wiki :)
 
-This wiki provides source-aligned documentation for the public APIs, core
-classes, feature workflows, examples, and maintainer tooling in
-`llama-cpp-python`. The latest code in `llama_cpp/` and the corresponding
-vendored `llama.cpp` APIs remain the source of truth.
+First [install the library](install.md) and [verify the installation](install.md#verify-installation).
+Then use [`Llama`](core/Llama.md) to load a GGUF model and
+[send your first message](core/Llama.md#create_chat_completion).
 
----
+[Quick Navigation](#quick-navigation) · [Start with a task](#start-with-a-task) ·
+[Recommended reading order](#recommended-reading-order) · [Completed pages](#completed-pages)
+
+**What's changed?** Check the [changelog](../../CHANGELOG.md) for new
+features and upgrade notes. This Wiki follows the source in this checkout.
+Run `python -m pip show llama-cpp-python` in your project environment to
+check your installed version. Features under **Unreleased** may be missing
+from your installation.
 
 ## Quick Navigation
 
@@ -16,18 +22,18 @@ vendored `llama.cpp` APIs remain the source of truth.
 | Page | Description |
 |---|---|
 | [Installation](install.md) | Build and source-installation guide covering Python setup, CMake options, native backends, hardware acceleration, rebuilds, and verification. |
-| [Runtime Troubleshooting](troubleshooting.md) | Cache misses, stale snapshots, cancellation, media failures, and embedding state changes. |
 
 ### Core API
 
 | Page | Description |
 |---|---|
-| [Llama](core/Llama.md) | GGUF loading and [model inspection](core/Llama.md#model-inspection), generation, [SystemOne decisions](core/Llama.md#create_decision), embeddings, sampling, caching and lifecycle management. |
+| [Llama](core/Llama.md) | Load and [inspect a model](core/Llama.md#model-inspection), [start a chat](core/Llama.md#create_chat_completion), generate text, configure sampling and caching, or use embeddings and [decisions](core/Llama.md#create_decision). |
 
 ### Modules
 
 | Page | Description |
 |---|---|
+| [Llama Multimodal](modules/LlamaMultimodal.md) | Review [shared handler settings](modules/LlamaMultimodal.md#mtmdbasehandler), then [set up a chat handler](modules/LlamaMultimodal.md#genericmtmdchathandler) for images, audio and video. |
 | [Llama Cache](modules/LlamaCache.md) | Cache interfaces and implementations for reusing model state across repeated prompts. |
 | [Llama Embedding](modules/LlamaEmbedding.md) | Text and multimodal embedding APIs, projector configuration, output formats, and batching behavior. |
 | [Llama Batch](modules/LlamaBatch.md) | Internal batch builders, per-entry inputs, range submission, output indices, and resource ownership. |
@@ -35,7 +41,6 @@ vendored `llama.cpp` APIs remain the source of truth.
 | [Llama Speculative Decoding](modules/LlamaSpeculative.md) | Stateful MTP, DFlash, DFlash2, DSpark, and n-gram engines; configuration, lifecycle, rollback, statistics, and benchmarks. |
 | [Logger](modules/Logger.md) | Python and native logging configuration, callbacks, levels, filtering, and output routing. |
 | [llama.cpp ctypes Bindings](modules/LlamaCppBindings.md) | Source-oriented reference for the low-level llama.cpp and ggml ctypes bindings. |
-| [Llama Multimodal](modules/LlamaMultimodal.md) | Media preprocessing, generic handlers, image/audio/video chat, Gemma4 MTP, [multimodal decisions](modules/LlamaMultimodal.md#multimodal-decisions), placeholders and custom decoders. |
 | [MTMD ctypes Bindings](modules/MTMDCppBindings.md) | Native setup, decoding options, media metadata, resource ownership and ABI requirements. |
 
 ### Feature Guides
@@ -57,6 +62,12 @@ vendored `llama.cpp` APIs remain the source of truth.
 | [DFlash2 Speculative Decoding](examples/dflash2-speculative-decoding.md) | Configure a DFlash2 sidecar, validate selector execution, compare ordinary and speculative output, and tune draft length. |
 | [MTMD Speech Synthesis](examples/audio/audio-tts.md) | Generate speech or YuE2 stereo songs; learn model options and explore CLI and Streamlit examples. |
 
+### Troubleshooting
+
+| Page | Description |
+|---|---|
+| [Runtime Troubleshooting](troubleshooting.md) | Cache misses, stale snapshots, cancellation, media failures, and embedding state changes. |
+
 ### Development
 
 | Page | Description |
@@ -67,51 +78,85 @@ vendored `llama.cpp` APIs remain the source of truth.
 
 | Page | Description |
 |---|---|
-| [Wiki Schema](SCHEMA.md) | Documentation structure, page templates, source requirements, and maintenance rules. |
-| [Contributing to the Wiki](contributing-to-wiki.md) | Contribution workflow for creating and updating documentation. |
+| [Wiki Schema](SCHEMA.md) | Page coverage, metadata, evidence and writing conventions. |
+| [Contributing to the Wiki](contributing-to-wiki.md) | Choose where to document a change, maintain links and review examples. |
+
+---
+
+## Start with a task
+
+| I want to… | Start here | What I get |
+| --- | --- | --- |
+| Set up the library | [Install](install.md) and [verify the package](install.md#verify-installation) | An import check and the installed version |
+| Chat with a local model | [Send a message](core/Llama.md#create_chat_completion) | The assistant's reply as text |
+| Describe a picture | [Load a vision model and an image](modules/LlamaMultimodal.md#image-chat) | A text description |
+| Ask another question about the same image | [Keep the image and previous replies in the conversation](modules/LlamaMultimodal.md#follow-up-questions-about-the-same-media) | An answer that uses the earlier context |
+| Summarize a video | [Read sampled frames](../../README.md#loading-a-local-video-with-generic-mtmd) or [include the soundtrack with Gemma4](../../README.md#send-a-video-with-its-soundtrack) | A summary of the action and, with audio, the dialogue |
+| Transcribe a recording | [Run speech recognition](../../README.md#speech-recognition-with-qwen3-asr-speech-to-text) | A text transcript |
+| Read text aloud | [Generate speech](examples/audio/audio-tts.md#usage) | A WAV file I can play |
+| Extract fields from text | [Request structured JSON](core/Llama.md#structured-json-output) | A JSON string to parse in the next step |
+| Find relevant documents | [Choose embeddings or reranking](features/embeddings-rerank.md#when-to-use) | Vectors for search or scores for sorting results |
+
+### Build with a coding assistant
+
+Share the relevant guide, your installed version and the files you have.
+Describe a small input and how you'll check the result. Here's a request
+you can use with the [image chat guide](modules/LlamaMultimodal.md#image-chat).
+
+> Write a Python script that describes a local photo and saves the description
+> to a UTF-8 text file. I have a vision model, its matching projector and a
+> JPEG. Accept their paths as arguments. Follow the image chat example, check that
+> my installed version supports the calls, and show me how to run it. If a
+> required file is missing, tell me which one. Close the model and handler
+> even if the request fails.
+
+Try one photo first. Open the text file and check that it describes the
+photo before asking the assistant to process a whole folder.
 
 ---
 
 ## Recommended Reading Order
 
-For general model loading and generation:
+### Start with the basics
 
-1. [Installation](install.md)
-2. [Llama](core/Llama.md)
-3. [Llama Cache](modules/LlamaCache.md)
-4. [Llama Grammar](modules/LlamaGrammar.md)
-5. [Logger](modules/Logger.md)
+1. [Install the library](install.md) and [verify the native runtime](install.md#verify-installation).
+2. Learn how [`Llama`](core/Llama.md) loads a model, then [send a chat request](core/Llama.md#create_chat_completion) and read the reply.
+
+### Image, audio and video chat
+
+1. Review the [shared settings in `MTMDBaseHandler`](modules/LlamaMultimodal.md#mtmdbasehandler).
+2. Use [`GenericMTMDChatHandler`](modules/LlamaMultimodal.md#genericmtmdchathandler) for a [first image request](modules/LlamaMultimodal.md#image-chat).
+3. For the Gemma4 examples, [load the model and projector once](modules/LlamaMultimodal.md#load-once), then [try different attachments](modules/LlamaMultimodal.md#images-audio-video-and-mixed-attachments).
+4. [Ask follow-up questions](modules/LlamaMultimodal.md#follow-up-questions-about-the-same-media) and [stream the reply](modules/LlamaMultimodal.md#stream-output-and-measure-response-time).
+
+### Other workflows
+
+For model configuration and reuse:
+
+1. [Llama Cache](modules/LlamaCache.md)
+2. [Caching and State Reuse](features/caching.md)
+3. [Logger](modules/Logger.md)
 
 For embeddings and reranking:
 
 1. [Llama Embedding](modules/LlamaEmbedding.md)
 2. [Embeddings and Reranking](features/embeddings-rerank.md)
 
-For image, audio and video inputs:
-
-1. [Llama Multimodal](modules/LlamaMultimodal.md)
-2. [Qwen3.5 Image Chat](examples/vision/vision-qwen.md)
-3. [Inkling 2 Mini Image Chat](examples/vision/vision-inkling2.md)
-4. [MTMD ctypes Bindings](modules/MTMDCppBindings.md) for native integrations
-
 For grammar-constrained generation:
 
-1. [Grammar and Constrained Generation](features/grammar.md)
-2. [Llama Grammar](modules/LlamaGrammar.md)
-3. [Llama](core/Llama.md)
+1. [Llama Grammar](modules/LlamaGrammar.md)
+2. [Grammar and Constrained Generation](features/grammar.md)
 
 For speculative decoding:
 
-1. [Stateful Speculative Decoding](examples/speculative-decoding.md)
-2. [Llama](core/Llama.md)
-3. [Llama Speculative Decoding](modules/LlamaSpeculative.md)
-4. [DFlash2 Speculative Decoding](examples/dflash2-speculative-decoding.md)
+1. [Llama Speculative Decoding](modules/LlamaSpeculative.md)
+2. [Stateful Speculative Decoding](examples/speculative-decoding.md)
+3. [DFlash2 Speculative Decoding](examples/dflash2-speculative-decoding.md)
 
 For RPC model offloading:
 
 1. [Installation](install.md#rpc-build-option)
 2. [RPC Model Offloading](features/rpc.md)
-3. [Llama](core/Llama.md)
 
 For text-to-speech:
 
@@ -129,36 +174,36 @@ For documentation contributors:
 
 ## Documentation Status
 
-Completed pages currently linked from this index:
+### Completed pages
 
-- `install.md`
-- `core/Llama.md`
-- `modules/LlamaCache.md`
-- `modules/LlamaEmbedding.md`
-- `modules/LlamaBatch.md`
-- `modules/LlamaGrammar.md`
-- `modules/LlamaSpeculative.md`
-- `modules/Logger.md`
-- `modules/LlamaCppBindings.md`
-- `modules/MTMDCppBindings.md`
-- `modules/LlamaMultimodal.md`
-- `features/embeddings-rerank.md`
-- `features/grammar.md`
-- `features/rpc.md`
-- `features/caching.md`
-- `examples/vision/vision-qwen.md`
-- `examples/vision/vision-inkling2.md`
-- `troubleshooting.md`
-- `examples/speculative-decoding.md`
-- `examples/dflash2-speculative-decoding.md`
-- `examples/audio/audio-tts.md`
-- `development/git-commit-generation-agent.md`
-- `SCHEMA.md`
-- `contributing-to-wiki.md`
+These links cover the reviewed Wiki pages available in this checkout.
+Paths are relative to `docs/wiki/`. Empty placeholders and planned topics
+are excluded.
 
-The repository also contains empty placeholder files for planned documentation.
-They are intentionally not linked as usable pages until content has been added
-and checked against the implementation.
+- [`install.md`](install.md)
+- [`core/Llama.md`](core/Llama.md)
+- [`modules/LlamaMultimodal.md`](modules/LlamaMultimodal.md)
+- [`modules/LlamaCache.md`](modules/LlamaCache.md)
+- [`modules/LlamaEmbedding.md`](modules/LlamaEmbedding.md)
+- [`modules/LlamaBatch.md`](modules/LlamaBatch.md)
+- [`modules/LlamaGrammar.md`](modules/LlamaGrammar.md)
+- [`modules/LlamaSpeculative.md`](modules/LlamaSpeculative.md)
+- [`modules/Logger.md`](modules/Logger.md)
+- [`modules/LlamaCppBindings.md`](modules/LlamaCppBindings.md)
+- [`modules/MTMDCppBindings.md`](modules/MTMDCppBindings.md)
+- [`features/caching.md`](features/caching.md)
+- [`features/embeddings-rerank.md`](features/embeddings-rerank.md)
+- [`features/grammar.md`](features/grammar.md)
+- [`features/rpc.md`](features/rpc.md)
+- [`examples/vision/vision-qwen.md`](examples/vision/vision-qwen.md)
+- [`examples/vision/vision-inkling2.md`](examples/vision/vision-inkling2.md)
+- [`examples/speculative-decoding.md`](examples/speculative-decoding.md)
+- [`examples/dflash2-speculative-decoding.md`](examples/dflash2-speculative-decoding.md)
+- [`examples/audio/audio-tts.md`](examples/audio/audio-tts.md)
+- [`troubleshooting.md`](troubleshooting.md)
+- [`development/git-commit-generation-agent.md`](development/git-commit-generation-agent.md)
+- [`SCHEMA.md`](SCHEMA.md)
+- [`contributing-to-wiki.md`](contributing-to-wiki.md)
 
 ### Planned areas
 
