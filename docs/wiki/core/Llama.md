@@ -222,22 +222,54 @@ named parameters from the current signature.
 
 ### Model inspection
 
-Use `no_alloc=True` to inspect a full model GGUF without loading its weights.
-Use `vocab_only=True` for tokenizer work. A vocabulary-only load can report
-zero layers even when the full model uses sliding-window attention (SWA).
+Use these methods on an open `Llama` instance. All return integers. **Model**
+values describe the loaded GGUF. **Context** values reflect the settings
+resolved when this instance was created.
+
+| Method | Source | Result |
+| --- | --- | --- |
+| `n_ctx()` | Context | Total context capacity in tokens across all sequences. |
+| `n_ctx_seq()` | Context | Capacity in tokens for one sequence. Use this to budget a prompt and its reply. Added in 0.4.6. |
+| `n_ctx_train()` | Model | Training context length in tokens. It can differ from the runtime capacity. |
+| `n_embd()` | Model | Hidden dimension of the model. |
+| `n_embd_inp()` | Model | Input embedding width, including any extra input features. |
+| `n_embd_out()` | Model | Output embedding width, which can differ from the hidden dimension. |
+| `n_layer()` | Model | Number of layers excluding NextN prediction layers. |
+| `n_layer_nextn()` | Model | Number of NextN prediction layers declared in the GGUF. |
+| `n_layer_swa()` | Model | Number of layers using sliding-window attention (SWA). **Unreleased.** |
+| `n_swa()` | Model | Sliding-window size in tokens reported by the native backend. |
+| `n_head()` | Model | Attention head count in the first layer. |
+| `n_head_kv()` | Model | Key/value head count in the first layer. |
+| `n_params()` | Model | Total parameter count, independent of the storage size in bytes. |
+| `n_vocab()` | Model | Number of tokens in the model vocabulary. |
+| `pooling_type()` | Context | Active [pooling mode](../features/embeddings-rerank.md#pooling-modes), such as `LLAMA_POOLING_TYPE_MEAN`. |
+
+To inspect a full GGUF without loading weights for inference, use
+`no_alloc=True`. Keep `vocab_only=False` for architecture queries.
+A vocabulary-only load skips layer metadata, so querying the first layer's
+head counts can abort the process.
 
 ```python
 from llama_cpp import Llama
 
-llm = Llama(model_path="/path/to/model/Gemma-4-E4B-It-BF16.gguf", no_alloc=True, verbose=False)
+llm = Llama(model_path="/path/to/model/model.gguf", no_alloc=True, verbose=False)
 try:
-    print(llm.n_layer(), llm.n_layer_swa(), llm.n_swa())
+    print(f"Runtime context: {llm.n_ctx()} total, {llm.n_ctx_seq()} per sequence")
+    print(f"Training context: {llm.n_ctx_train()} tokens")
+    print(f"Hidden size: {llm.n_embd()}")
+    print(f"Embedding widths: {llm.n_embd_inp()} input, {llm.n_embd_out()} output")
+    print(f"Layers: {llm.n_layer()}, NextN: {llm.n_layer_nextn()}")
+    print(f"SWA: {llm.n_layer_swa()} layers, {llm.n_swa()} tokens per window")
+    print(f"First layer: {llm.n_head()} attention heads, {llm.n_head_kv()} KV heads")
+    print(f"Parameters: {llm.n_params():,}, vocabulary: {llm.n_vocab():,}")
+    print(f"Pooling mode: {llm.pooling_type()}")
 finally:
     llm.close()
 ```
 
-For Gemma4-E4B the result is `42 35 512`. Of the 42 layers, 35 use SWA with
-a window of 512 tokens. Use `n_ctx_seq()` for the context capacity of one sequence.
+For the capacity available to a running application, query its own instance.
+See [context and sequence limits](#n_ctx-and-n_ctx_seq) for how `n_seq_max`
+and `kv_unified` affect the result.
 
 ### `create_decision`
 
