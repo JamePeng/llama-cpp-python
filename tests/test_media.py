@@ -118,6 +118,10 @@ def test_full_chat_tokenization_keeps_special_tokens_across_turns(chat_tokenizer
     # Both calls describe a full chat, even when the decoder already holds history.
     assert observed == [(prompt.encode(), True, True, len(bitmaps)) for prompt in
                         (text, text + "\nassistant: hello\nuser: again")]
+    handler._mtmd_cpp.mtmd_tokenize.side_effect = [1, 2]
+    for hint in ("marker count mismatch", "audio is long enough"):
+        with pytest.raises(ValueError, match=hint):
+            handler._mtmd_tokenize(llm, text, bitmaps, chunks)
 
 
 @pytest.mark.parametrize("add_bos, add_eos", [(False, False), (True, False), (False, True), (True, True)])
@@ -1077,6 +1081,7 @@ def test_mtmd_tokenize_video_policy_and_cleanup(make_handler, mtmd, monkeypatch,
     monkeypatch.setattr(handler, "_init_mtmd_context", Mock())
     monkeypatch.setattr(handler, "mtmd_ctx", 1)
     monkeypatch.setattr(handler, "is_support_video", True)
+    handler.media_marker = "<marker>"
     seen, freed = [], []
 
     def load(ctx, buf, size, placeholder, options):
@@ -1096,13 +1101,18 @@ def test_mtmd_tokenize_video_policy_and_cleanup(make_handler, mtmd, monkeypatch,
 
     def request(**kwargs):
         if use_parts:
-            return handler.tokenize_parts(object(), ["clip", b"video"], **kwargs)
+            return handler.tokenize_parts(object(), ["literal <marker><marker>", b"video"], **kwargs)
         return handler.tokenize(object(), "clip<marker>", [b"video"], **kwargs)
 
     for policy in ({}, {"video_no_soundtrack": False}):
         with pytest.raises(ValueError, match="allow_video=True"), request(**policy):
             pass
         assert freed == [2, 3]
+        freed.clear()
+    if not use_parts:
+        with pytest.raises(ValueError, match="media marker mismatch"), handler.tokenize(object(), "clip<marker>"):
+            pass
+        assert freed == [4]
         freed.clear()
     tokenize.assert_not_called()
 
@@ -1116,11 +1126,13 @@ def test_mtmd_tokenize_video_policy_and_cleanup(make_handler, mtmd, monkeypatch,
         assert freed == [4, 2, 3]
         freed.clear()
 
-    tokenize.return_value = 1
-    with pytest.raises(ValueError, match="tokenization failed"), request(allow_video=True, **overrides):
-        pass
-    assert freed == [4, 2, 3]
-    freed.clear()
+    for status, hint in ((1, "input part" if use_parts else "marker count mismatch"),
+                         (2, "Media preprocessing failed"), (99, "code 99")):
+        tokenize.return_value = status
+        with pytest.raises(ValueError, match=hint), request(allow_video=True, **overrides):
+            pass
+        assert freed == [4, 2, 3]
+        freed.clear()
     monkeypatch.setattr(handler, "is_support_video", False)
     with pytest.raises(ValueError, match="does not support video"), request(allow_video=True):
         pass
@@ -2152,7 +2164,7 @@ def test_tts_retries_initialization_then_rejects_rebinding(audio_pipeline, failu
         backend.mtmd_helper_get_capabilities.side_effect = [RuntimeError("capability query"), cap]
     if failure == "helper":
         backend.mtmd_helper_gen_audio_init.side_effect = [None, 456]
-    with pytest.raises((ValueError, RuntimeError), match="Failed to load mtmd|capability query|initialize TTS helper"):
+    with pytest.raises((ValueError, RuntimeError), match="Failed to load mtmd.*native logs|capability query|initialize TTS helper"):
         generator.create_speech(llama=other, text="hello")
     assert generator._bound_model is generator.mtmd_ctx is generator._audio_ctx is None
     assert [call.args[0] for call in backend.mtmd_free.call_args_list] == ([] if failure == "projector" else [111])

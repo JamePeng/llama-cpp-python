@@ -81,13 +81,13 @@ path determines which decoder sees the original file.
 | Input | Processing |
 | --- | --- |
 | Default chat `image_url` | Pillow opens the image, composites transparency onto a light or dark background when needed, and sends RGB JPEG bytes to MTMD. |
-| `tokenize()`, `tokenize_parts()` or image-capable `create_decision()` | MTMD receives the original encoded image. Wuffs reads JPEG, PNG, GIF and BMP. WebP goes through the [video decoder](MTMDCppBindings.md#media-decoding-options) as a single frame. |
+| `tokenize()`, `tokenize_parts()` or image-capable `create_decision()` | MTMD receives the original encoded image. Wuffs reads JPEG, PNG, GIF, BMP, TGA and binary PPM/PGM. WebP goes through the [video decoder](MTMDCppBindings.md#media-decoding-options) as a single frame. |
 
 For example, a WebP file that Pillow can open works in chat without FFmpeg.
 Passing the same WebP bytes directly to MTMD requires a video decoder.
-For TGA, PSD, HDR or binary PPM/PGM files previously read by `stb_image`,
-convert the image to PNG or JPEG before direct input. Changing the MIME
-type or file extension alone leaves the encoded bytes unchanged.
+Convert unsupported formats such as PSD or HDR to PNG or JPEG before direct
+input. Changing the MIME type or file extension alone leaves the encoded
+bytes unchanged.
 
 ### Tokenize and encode
 
@@ -103,6 +103,11 @@ Both tokenization methods are context managers and default to `add_special=True`
 and `parse_special=True`. Call `encode` inside the request scope. Use
 `tokenize_parts` for custom feature consumers when the model's runtime media
 marker is not yet known; a model-bound handler exposes it as `handler.media_marker`.
+
+`tokenize()` checks that each media item has one marker. In `tokenize_parts()`,
+markers in text are literal. Code `1` indicates invalid input for the selected
+entry point. Code `2` can indicate a preprocessing failure. Check the media
+and projector, and try a longer clip if the audio is very short.
 
 Both methods accept images and audio by default. For video, pass
 `allow_video=True` on that call. The handler needs a video-capable projector

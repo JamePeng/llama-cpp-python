@@ -54,6 +54,11 @@ borrowed embedding/output buffers before the owning context is reused or freed.
 `mtmd_helper_get_n_tokens` counts input rows; `mtmd_helper_get_n_pos` counts decoder
 positions. These counts can differ for M-RoPE models.
 
+If `mtmd_init_from_file` returns NULL, check the native log. For example,
+DeepSeek-OCR projectors require tile counts within `0 <= min <= max <= 256`.
+For `mtmd_tokenize`, check the marker count before calling. A mismatch can
+return code `2`, the same code as a clip too short for audio preprocessing.
+
 For Qwen3-Omni projectors with deepstack vision, the native encoder pads each
 audio embedding row to the wider vision row width. After `mtmd_encode_chunk`
 succeeds, pass `mtmd_get_output_embd(ctx)` directly to the decode helper.
@@ -61,8 +66,9 @@ The returned buffer already includes the padding.
 
 ## Media decoding options
 
-In 0.4.11, MTMD switched from `stb_image` to Wuffs for JPEG, PNG, GIF and
-BMP. The ctypes signatures and media detection order stayed the same.
+In 0.4.11, MTMD switched from `stb_image` to Wuffs for JPEG, PNG, GIF, BMP,
+TGA and binary PNM images (PPM P6 and PGM P5). The ctypes signatures and
+media detection order stayed the same.
 After checking for audio, the helpers try the image decoder.
 
 - `mtmd_helper_get_media_meta` reads the image dimensions without decoding a full RGB bitmap.

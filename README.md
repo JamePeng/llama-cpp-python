@@ -1551,7 +1551,7 @@ therefore requires a vision-capable projector plus `ffmpeg` and `ffprobe`.
 **Image inputs since 0.4.11.** MTMD switched from `stb_image` to Wuffs for
 image metadata and RGB decoding. The default chat handler still uses Pillow
 to convert images to JPEG. For [direct MTMD input](docs/wiki/modules/LlamaMultimodal.md#image-inputs),
-use JPEG, PNG, GIF or BMP. Raw WebP requires a video decoder.
+use JPEG, PNG, GIF, BMP, TGA or binary PPM/PGM. Raw WebP requires a video decoder.
 
 For Qwen3.5 image chat with speculative decoding, see
 [MTP image chat](#qwen35-image-chat-with-mtp) for a runnable GPU example and an

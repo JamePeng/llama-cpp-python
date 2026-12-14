@@ -921,7 +921,7 @@ def mtmd_tokenize(
     return values:
       0 on success
       1 on number of bitmaps not matching the number of markers
-      2 on media preprocessing error
+      2 on preprocessing errors or native exceptions, including marker mismatches in some builds
     """
     ...
 
@@ -964,6 +964,7 @@ def mtmd_tokenize_from_parts(
 
     note: per-part add_special will be ignored.
     return 1 if a part has both text and bitmap set (or neither)
+    return 2 on media preprocessing failure
     """
     ...
 
@@ -1908,7 +1909,7 @@ def mtmd_helper_bitmap_init_from_file(
 
 # // helper function to construct a mtmd_bitmap from a buffer containing a file
 # // supported formats:
-# //     image: jpg, png, gif, bmp (decoded by Wuffs)
+# //     image: jpg, png, gif, bmp, tga, pnm (decoded by Wuffs)
 # //            webp uses built-in ffmpeg, or opt.video_params.decoder if ffmpeg is not built in
 # //     audio: formats supported by miniaudio: wav, mp3, flac
 # // note:
@@ -1943,7 +1944,7 @@ def mtmd_helper_bitmap_init_from_buf(
     """
     helper function to construct a mtmd_bitmap from a buffer containing a file
     supported formats:
-        image: JPEG, PNG, GIF and BMP via Wuffs
+        image: JPEG, PNG, GIF, BMP, TGA and binary PPM/PGM via Wuffs
         WebP: a single frame via FFmpeg, or a custom decoder without built-in video support
         audio: formats supported by miniaudio: wav, mp3, flac
     note:

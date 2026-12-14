@@ -305,7 +305,11 @@ class MTMDBaseHandler:
         )
 
         if self.mtmd_ctx is None:
-            raise ValueError(f"{self.log_prefix}(_init_mtmd_context): Failed to load mtmd context from: {self.mmproj_path}")
+            raise ValueError(
+                f"{self.log_prefix}(_init_mtmd_context): Failed to load mtmd context from: {self.mmproj_path}. "
+                "Check the model/projector pairing and native logs for invalid preprocessing settings "
+                "such as image tile limits."
+            )
         self.media_marker = self._mtmd_cpp.mtmd_get_marker(self.mtmd_ctx).decode("utf-8")
         self.capabilities = self._query_capabilities(llama_model)
 
@@ -432,6 +436,62 @@ class MTMDBaseHandler:
         """Release the projector and its dependent resources."""
         self.close()
 
+    def _validate_mtmd_inputs(
+        self,
+        *,
+        text: str,
+        bitmaps: Optional[List[Any]] = None,
+    ) -> None:
+        """Check the context, text and one-to-one media marker mapping."""
+        if self.mtmd_ctx is None:
+            raise ValueError(
+                f"{self.log_prefix}(_validate_mtmd_inputs): mtmd context not initialized."
+            )
+
+        if not isinstance(text, str):
+            raise TypeError(
+                f"{self.log_prefix}(_validate_mtmd_inputs): text must be str, "
+                f"got {type(text).__name__}."
+            )
+
+        if not self.media_marker:
+            raise ValueError(
+                f"{self.log_prefix}(_validate_mtmd_inputs): media marker must not be empty."
+            )
+
+        if bitmaps is None:
+            bitmaps = []
+
+        marker_count = text.count(self.media_marker)
+        bitmap_count = len(bitmaps)
+
+        if marker_count != bitmap_count:
+            raise ValueError(
+                f"{self.log_prefix}(_validate_mtmd_inputs): media marker mismatch\n"
+                f"- marker_count={marker_count}\n"
+                f"- bitmap_count={bitmap_count}\n"
+                f"- media_marker={self.media_marker!r}\n"
+                "The rendered prompt must contain exactly one media marker per decoded media input."
+            )
+
+        for i, bitmap in enumerate(bitmaps):
+            if bitmap is None:
+                raise ValueError(
+                    f"{self.log_prefix}(_validate_mtmd_inputs): bitmap[{i}] is None."
+                )
+
+    @staticmethod
+    def _tokenization_error_hint(status: int, *, from_parts: bool = False) -> str:
+        """Explain native tokenization failures for marker and ordered-part inputs."""
+        if status == 1:
+            if from_parts:
+                return "Each input part must contain either text or a bitmap."
+            return "Media marker count mismatch. Use one marker per media item."
+        if status == 2:
+            return ("Media preprocessing failed. Check that audio is long enough, images or video frames "
+                    "are valid, and the projector supports the input.")
+        return "Check the native MTMD logs for details."
+
     def tokenize_parts(self, model: llama_core.Llama, parts: Sequence[Union[str, bytes]],
                        *, add_special: bool = True, parse_special: bool = True,
                        allow_video: bool = False, video_no_soundtrack: Optional[bool] = None,
@@ -524,13 +584,15 @@ class MTMDBaseHandler:
                     else:
                         if not isinstance(prompt, str):
                             raise TypeError("prompt must be a text string")
+                        self._validate_mtmd_inputs(text=prompt, bitmaps=bitmaps)
                         encoded = prompt.encode("utf-8")
                         text = native.mtmd_input_text(encoded, len(encoded), add_special, parse_special)
                         pointers = (native.mtmd_bitmap_p_ctypes * len(bitmaps))(*bitmaps)
                         status = native.mtmd_tokenize(self.mtmd_ctx, chunks, ctypes.byref(text),
                                                       pointers, len(bitmaps))
                     if status != 0:
-                        raise ValueError(f"MTMD tokenization failed: {status}; check media markers")
+                        hint = self._tokenization_error_hint(status, from_parts=parts is not None)
+                        raise ValueError(f"MTMD tokenization failed (code {status}). {hint}")
                     request = MTMDInputChunks(self, chunks)
                     yield request
             finally:
@@ -624,7 +686,7 @@ class MTMDBaseHandler:
         Constructs an mtmd_bitmap structure from a raw byte buffer containing media data.
 
         Supported formats:
-          - Images: JPEG, PNG, GIF and BMP via Wuffs. WebP uses the video decoder.
+          - Images: JPEG, PNG, GIF, BMP, TGA and binary PPM/PGM via Wuffs. WebP uses the video decoder.
           - Audio (via miniaudio): wav, mp3, flac.
           - Video: uses a custom decoder, or MTMD_VIDEO with ffmpeg/ffprobe.
 
@@ -674,7 +736,7 @@ class MTMDBaseHandler:
                 "(unsupported media format, corrupted data, or missing helper support)."
             )
             if self.is_support_vision:
-                message += " For images, try JPEG, PNG, GIF or BMP. WebP requires a video decoder."
+                message += " For images, try JPEG, PNG, GIF, BMP, TGA or binary PPM/PGM. WebP requires a video decoder."
             raise ValueError(message)
 
         return wrapper.bitmap, wrapper.video_ctx
@@ -2113,63 +2175,6 @@ class MTMDChatHandler(MTMDBaseHandler):
             media_items=media_items,
         )
 
-    def _validate_mtmd_inputs(
-        self,
-        *,
-        text: str,
-        bitmaps: Optional[List[Any]] = None,
-    ) -> None:
-        """
-        Validate Python-side MTMD tokenizer inputs before calling mtmd_tokenize.
-
-        This mirrors the most important checks in llama.cpp mtmd_tokenizer:
-        - mtmd context must be initialized
-        - rendered text must be a string
-        - media marker must not be empty
-        - media marker count must match bitmap count
-        - bitmap entries must not be None
-
-        Pure text input is valid:
-            bitmaps is None or []
-            marker_count == 0
-        """
-        if self.mtmd_ctx is None:
-            raise ValueError(
-                f"{self.log_prefix}(_validate_mtmd_inputs): mtmd context not initialized."
-            )
-
-        if not isinstance(text, str):
-            raise TypeError(
-                f"{self.log_prefix}(_validate_mtmd_inputs): text must be str, "
-                f"got {type(text).__name__}."
-            )
-
-        if not self.media_marker:
-            raise ValueError(
-                f"{self.log_prefix}(_validate_mtmd_inputs): media marker must not be empty."
-            )
-
-        if bitmaps is None:
-            bitmaps = []
-
-        marker_count = text.count(self.media_marker)
-        bitmap_count = len(bitmaps)
-
-        if marker_count != bitmap_count:
-            raise ValueError(
-                f"{self.log_prefix}(_validate_mtmd_inputs): media marker mismatch\n"
-                f"- marker_count={marker_count}\n"
-                f"- bitmap_count={bitmap_count}\n"
-                f"- media_marker={self.media_marker!r}\n"
-                "The rendered prompt must contain exactly one media marker per decoded media input."
-            )
-
-        for i, bitmap in enumerate(bitmaps):
-            if bitmap is None:
-                raise ValueError(
-                    f"{self.log_prefix}(_validate_mtmd_inputs): bitmap[{i}] is None."
-                )
-
     def _mtmd_tokenize(
         self,
         llama: "llama_core.Llama",
@@ -2254,9 +2259,7 @@ class MTMDChatHandler(MTMDBaseHandler):
                     f"- supports_vision={self.is_support_vision}\n"
                     f"- supports_audio={self.is_support_audio}\n"
                     f"- supports_video={self.is_support_video}\n"
-                    "Possible causes: marker/bitmap mismatch, invalid image/audio data, "
-                    "unsupported vision/audio projector, failed media preprocessing, "
-                    "or text tokenization failure."
+                    f"{self._tokenization_error_hint(result)}"
                 )
 
             # Transfer ownership only after success; caller-provided chunks are borrowed.
