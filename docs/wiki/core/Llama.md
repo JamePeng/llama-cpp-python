@@ -343,6 +343,7 @@ resolved when this instance was created.
 | --- | --- | --- |
 | `n_ctx()` | Context | Total context capacity in tokens across all sequences. |
 | `n_ctx_seq()` | Context | Capacity in tokens for one sequence. Use this to budget a prompt and its reply. Added in 0.4.6. |
+| `n_spans_max()` | Context | Maximum distinct [pooling or decision spans](../modules/LlamaBatch.md#submission-and-outputs) per physical microbatch. **Unreleased.** |
 | `n_ctx_train()` | Model | Training context length in tokens. It can differ from the runtime capacity. |
 | `n_embd()` | Model | Hidden dimension of the model. |
 | `n_embd_inp()` | Model | Input embedding width, including any extra input features. |

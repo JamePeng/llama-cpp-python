@@ -4971,6 +4971,10 @@ prompt: The prompt to generate text from.
         """
         return self._ctx.n_ctx_seq()
 
+    def n_spans_max(self) -> int:
+        """Return the maximum number of pooling or decision spans per microbatch."""
+        return self._ctx.n_spans_max()
+
     def n_ctx_train(self) -> int:
         """Return the training context window size."""
         return self._model.n_ctx_train()

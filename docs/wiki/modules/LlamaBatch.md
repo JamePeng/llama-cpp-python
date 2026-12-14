@@ -2,7 +2,7 @@
 title: Llama Batch
 module_name: llama_cpp._internals
 source_file: llama_cpp/_internals.py
-last_updated: 2026-11-29
+last_updated: 2026-12-13
 version_target: "latest"
 ---
 
@@ -187,7 +187,13 @@ the builder does not compute states or enable MTP in the high-level MTMD handler
 
 `len(batch)` and `batch.n_tokens()` count logical entries, including features.
 `capacity()` is the maximum entries per submission: `context.n_batch()`.
-The logical collection may exceed that limit. Submit nonempty ranges explicitly:
+For a range with spans, `context.n_spans_max()` limits the number of distinct
+nonzero IDs in that range. Repeated entries in a span count once, and IDs
+can be sparse. The current limit is 64 with embedding pooling set to MEAN,
+CLS or LAST, and 1024 otherwise. Each decision question and each option
+marked by a span counts separately. Token limits still apply.
+
+A logical batch can exceed `n_batch`. Submit nonempty ranges explicitly:
 
 ```python
 context.decode(batch, start=0, count=None)
@@ -199,7 +205,7 @@ context.process(batch, process_type, start=0, count=None)
 llama.cpp performs physical micro-batching within each submitted range using
 `n_ubatch`. For non-causal decode, the selected range must fit within
 `context.n_ubatch()`. An oversized range raises `ValueError` before inference,
-even if it fits within `n_batch`. Causal decode can span multiple microbatches.
+even if it fits within `n_batch`. Causal decode without spans can use multiple microbatches.
 The same decode limits apply to `LlamaBatch`. The Python context checks both
 limits before calling the DLL. At the C API level, llama.cpp 1.1.1 returns
 `-1` for these oversized decode submissions.

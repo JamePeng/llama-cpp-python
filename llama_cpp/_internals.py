@@ -806,6 +806,11 @@ class LlamaContext:
         self._assert_ctx()
         return llama_cpp.llama_n_ubatch(self.ctx)
 
+    def n_spans_max(self) -> int:
+        """Return the native span limit for one physical microbatch."""
+        self._assert_ctx()
+        return llama_cpp.llama_n_spans_max(self.ctx)
+
     def n_seq_max(self) -> int:
         """Return the maximum number of sequences supported by one batch."""
         self._assert_ctx()
@@ -2018,6 +2023,8 @@ class LlamaBatchExt:
         self._entries[index] = replace(self._entries[index], attn_scope=scope)
 
     def _render_pool_spans(self, entries, start: int) -> None:
+        """Validate and assign spans within the submitted range only."""
+        limit = self._context.n_spans_max()
         seen = set()
         idx = 0
         for span, run in groupby(entries, key=lambda e: e.pool_span):
@@ -2025,6 +2032,8 @@ class LlamaBatchExt:
                 if span in seen:
                     raise ValueError(f"Pool span {span} must occupy one contiguous run")
                 seen.add(span)
+                if len(seen) > limit:
+                    raise ValueError(f"Too many pooling spans for one microbatch (n_spans_max={limit})")
                 role = self._pool_span_types.get(span)
                 if role:
                     self._check(llama_cpp.llama_batch_ext_set_pool_span_type(self._native, span, role),

@@ -6049,6 +6049,23 @@ def llama_get_embeddings_pool_span(ctx: llama_context_p, span: int, /) -> Ctypes
     ...
 
 
+# LLAMA_API uint32_t llama_n_spans_max(const struct llama_context * ctx);
+@ctypes_function_llama_ext(
+    [
+        "llama_n_spans_max",
+        "?llama_n_spans_max@@YAIPEBUllama_context@@@Z",
+        "__Z17llama_n_spans_maxPK13llama_context",
+        "_Z17llama_n_spans_maxPK13llama_context",
+    ],
+    [llama_context_p_ctypes],
+    ctypes.c_uint32,
+    required=False,
+)
+def llama_n_spans_max(ctx: llama_context_p, /) -> int:
+    """Return the maximum number of spans accepted in one microbatch."""
+    ...
+
+
 # LLAMA_API bool llama_batch_ext_set_attn_scope(struct llama_batch_ext * batch, int32_t idx, int32_t scope);
 @ctypes_function_llama_ext(
     [

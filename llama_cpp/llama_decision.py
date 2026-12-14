@@ -320,6 +320,12 @@ class TemplateDecisionAdapter(DecisionAdapter):
         prefix = f"questions.{question.id}: "
         if not n:
             raise ValueError(prefix + "decision prompt must not be empty")
+        if prompt.span_types:
+            # Joint heads assign one span per question and per option.
+            limit = self.llama.n_spans_max()
+            if len(prompt.span_types) > limit:
+                raise ValueError(prefix + f"{len(prompt.span_types)} decision spans exceed n_spans_max={limit}. "
+                                 "Reduce the number of questions or options per prompt.")
         if prompt.tail_start is not None:
             if not 0 <= prompt.tail_start < n:
                 raise ValueError(prefix + "invalid decision output boundary")

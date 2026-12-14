@@ -74,6 +74,12 @@ def test_joint_head_reads_adjacent_options_by_span_id(kind, tail_start):
     assert tokenized == [b"s", b"q", b"ab"]
     assert prompt.pool_spans == (0, 1, 2, 2, 3, 3)
     assert prompt.tail_start == tail_start
+    adapter.llama.n_ctx_seq = lambda: 6
+    adapter.llama.n_spans_max = lambda: 3
+    adapter._validate_prompt(q, prompt, 6)
+    adapter.llama.n_spans_max = lambda: 2
+    with pytest.raises(ValueError, match="3 decision spans exceed n_spans_max=2"):
+        adapter._validate_prompt(q, prompt, 6)
     assert adapter.read_scores(q, prompt) == [0.25, 0.75]
     del scores[3]
     with pytest.raises(RuntimeError, match="option span 3"):

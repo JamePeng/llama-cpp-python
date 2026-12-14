@@ -219,7 +219,7 @@ def test_model_shards_survive_constructor_settings_roundtrip():
         assert restored.model_shards == (MODEL, MODEL)
 
 
-def test_model_load_mode_and_swa_queries():
+def test_model_load_mode_and_context_queries():
     mode = llama_cpp.llama_load_mode
     params = llama_cpp.llama_model_default_params()
     read_mode = ctypes.CFUNCTYPE(ctypes.c_int, llama_cpp.llama_model_params)(lambda p: p.load_mode)
@@ -233,6 +233,7 @@ def test_model_load_mode_and_swa_queries():
         state = model.__getstate__()
         assert state["no_alloc"] and state["load_mode"] == mode.LLAMA_LOAD_MODE_NONE
         assert model.n_layer_swa() == model._model.n_layer_swa() == llama_cpp.llama_model_n_layer_swa(model.model)
+        assert model.n_spans_max() == model._ctx.n_spans_max() == llama_cpp.llama_n_spans_max(model.ctx) > 0
     with closing(llama_cpp.Llama(**dict(state, no_alloc=False, load_mode=mode.LLAMA_LOAD_MODE_MMAP))) as model:
         assert model.model_params.load_mode == mode.LLAMA_LOAD_MODE_MMAP
 
@@ -585,6 +586,7 @@ def runtime_context(monkeypatch):
     monkeypatch.setattr(internals.llama_cpp, "llama_free", Mock())
     monkeypatch.setattr(internals.llama_cpp, "llama_n_batch", lambda _: 3)
     monkeypatch.setattr(internals.llama_cpp, "llama_n_ubatch", lambda _: 3)
+    monkeypatch.setattr(internals.llama_cpp, "llama_n_spans_max", lambda _: 3)
     monkeypatch.setattr(internals.llama_cpp, "llama_get_causal_attn", lambda _: True)
     monkeypatch.setattr(internals.llama_cpp, "llama_get_memory", lambda _: None)
     monkeypatch.setattr(internals.llama_cpp, "llama_n_seq_max", lambda _: 2)
@@ -841,7 +843,7 @@ def test_sampler_change_failure_tracks_native_ownership(runtime_context, monkeyp
 
 def test_closed_context_rejected_before_native_call(runtime_context, monkeypatch):
     runtime_context.close()
-    getters = ("n_ctx", "n_ctx_seq", "n_batch", "n_ubatch", "n_seq_max", "n_rs_seq",
+    getters = ("n_ctx", "n_ctx_seq", "n_batch", "n_ubatch", "n_spans_max", "n_seq_max", "n_rs_seq",
                "pooling_type", "n_threads", "n_threads_batch", "get_causal_attn")
     for method, args, native in (
         *((name, (), f"llama_{name}") for name in getters),
@@ -1134,6 +1136,13 @@ def test_pool_span_layout_and_microbatch_limits_apply_to_selected_range(batch_ru
     r.batch.set_pool_span(1, 12)
     with pytest.raises(ValueError, match="sequence IDs"):
         r.batch.render()
+    monkeypatch.setattr(lib, "llama_n_spans_max", lambda _: 1)
+    r.batch.set_pool_span(2, 99)
+    with pytest.raises(ValueError, match="n_spans_max=1"):
+        r.context.decode(r.batch)
+    assert not r.calls and not r.rows
+    assert r.context.decode(r.batch, count=2) == 0
+    r.batch.set_pool_span(1, 0)
     monkeypatch.setattr(lib, "llama_n_ubatch", lambda _: 2)
     with pytest.raises(ValueError, match="n_ubatch"):
         r.batch.render()

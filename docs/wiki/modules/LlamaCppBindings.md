@@ -2,7 +2,7 @@
 title: llama.cpp ctypes Bindings
 module_name: llama_cpp.llama_cpp
 source_file: llama_cpp/llama_cpp.py
-last_updated: 2026-12-12
+last_updated: 2026-12-13
 version_target: "latest"
 ---
 
@@ -163,7 +163,8 @@ allow breaking changes and C++ types. Python binds model queries, quantization
 helpers, graph reservation, pooling spans and attention scopes. Assign entries
 with `llama_batch_ext_set_pool_span`, set a span's role with
 `llama_batch_ext_set_pool_span_type`, and read its output by ID with
-`llama_get_embeddings_pool_span`. For packed questions, set each entry's
+`llama_get_embeddings_pool_span`. Query `llama_n_spans_max(ctx)` for the
+context's span limit per microbatch. For packed questions, set each entry's
 scope with `llama_batch_ext_set_attn_scope`.
 See the [batch submission rules](LlamaBatch.md#submission-and-outputs)
 for range and context restrictions. Speculative feature transfer is
