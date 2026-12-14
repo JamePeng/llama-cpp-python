@@ -2,7 +2,7 @@
 title: Llama Speculative Decoding
 module_name: llama_cpp.llama_speculative
 source_file: llama_cpp/llama_speculative.py
-last_updated: 2026-11-30
+last_updated: 2026-12-13
 version_target: "latest"
 ---
 
@@ -614,11 +614,11 @@ snapshot slots use suffix removal; other recurrent/hybrid drafts use a partial
 on-device checkpoint plus accepted-prefix replay. A failed native removal is a
 fatal state-alignment error rather than a runtime fallback trigger.
 
-For token or embedding target batches, a sidecar that declares M-RoPE receives
-four plane-major positions `[text, text, text, 0]` in the fused injection batch,
-matching the current `llama.cpp` DFlash driver. A target model using M-RoPE does
-not by itself mark the draft sidecar as M-RoPE; inspect the resolved runtime
-configuration instead of inferring it from the target architecture.
+When an older DFlash draft lacks RoPE sections, llama.cpp can supply them
+while creating the draft context for an M-RoPE target. Python reads the
+resolved draft RoPE type after context creation. Both host and device
+feature injection use `[text, text, text, 0]` for M-RoPE and IM-RoPE,
+and a single position otherwise.
 
 Target layer IDs come from the sidecar GGUF. Values from `0` through
 `target_model.n_layer()` are valid: the inclusive final value denotes the final

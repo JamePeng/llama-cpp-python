@@ -2318,10 +2318,6 @@ class LlamaDFlashDecoding(_LlamaModelDraftEngine):
             self.is_dflash2 = self.resolved_type == SpeculativeType.DRAFT_DFLASH2
             self.is_lilicorr = self.resolved_type == SpeculativeType.DRAFT_LILICORR
             self.selector_top_k = self.draft_model.dflash_selector_top_k()
-            self.is_mrope = self.draft_model.rope_type() in (
-                llama_cpp_lib.llama_rope_type.LLAMA_ROPE_TYPE_MROPE,
-                llama_cpp_lib.llama_rope_type.LLAMA_ROPE_TYPE_IMROPE,
-            )
             self.target_layer_ids = self.draft_model.target_layer_ids()
             if not self.target_layer_ids:
                 raise ValueError("DFlash draft model has no target_layer_ids")
@@ -2407,6 +2403,11 @@ class LlamaDFlashDecoding(_LlamaModelDraftEngine):
                 model=self.draft_model,
                 params=draft_ctx_params,
                 verbose=verbose,
+            )
+            # Context creation can supply missing M-RoPE sections for older drafts.
+            self.is_mrope = self.draft_model.rope_type() in (
+                llama_cpp_lib.llama_rope_type.LLAMA_ROPE_TYPE_MROPE,
+                llama_cpp_lib.llama_rope_type.LLAMA_ROPE_TYPE_IMROPE,
             )
             self.noise_batch = internals.LlamaBatchExt(context=self.draft_context)
             self._configure_draft_execution(internals)

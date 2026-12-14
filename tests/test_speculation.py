@@ -1362,7 +1362,7 @@ def test_dflash_initialization_configures_variant_and_suppressed_tokens(monkeypa
         monkeypatch.setattr(llama_cpp_lib, name, Mock(__ctypes_symbol_name__=name))
     model = SimpleNamespace(
         dflash_variant=lambda: variant,
-        dflash_selector_top_k=lambda: selector_top_k, rope_type=lambda: 0,
+        dflash_selector_top_k=lambda: selector_top_k, rope_type=Mock(return_value=0),
         target_layer_ids=lambda: [1], n_embd=lambda: 6, n_vocab=lambda: 128,
         token_mask=lambda: 99, is_recurrent=lambda: False, is_hybrid=lambda: False,
         metadata=lambda: {"dflash.block_size": "6", "lilicorr.candidate_topk": str(top_k)},
@@ -1377,7 +1377,14 @@ def test_dflash_initialization_configures_variant_and_suppressed_tokens(monkeypa
         supports_embd_row=Mock(return_value=device),
     )
     extended = Mock(side_effect=lambda **kwargs: _FakeDFlashBatch())
-    create_context = Mock(return_value=context)
+
+    def init_context(**kwargs):
+        """Simulate an older draft acquiring M-RoPE when linked to its target."""
+        if selector_top_k:
+            model.rope_type.return_value = llama_cpp_lib.llama_rope_type.LLAMA_ROPE_TYPE_MROPE
+        return context
+
+    create_context = Mock(side_effect=init_context)
     backend = Mock()
     monkeypatch.setattr(LlamaDFlashDecoding, "_load_draft_model", lambda *args, **kwargs: model)
     monkeypatch.setattr(LlamaDFlashDecoding, "_build_draft_context_params", lambda *args: params)
@@ -1405,6 +1412,7 @@ def test_dflash_initialization_configures_variant_and_suppressed_tokens(monkeypa
     assert engine.is_dspark == (variant == 2)
     assert engine.is_lilicorr == (top_k == 2)
     assert engine.is_dflash2 == (selector_top_k > 0)
+    assert engine.is_mrope == (selector_top_k > 0)
     assert engine.draft_limit == 1
     assert params.n_batch == params.n_ubatch == params.n_outputs_max == (6 if top_k else 2)
     assert engine._use_dev_features is device
