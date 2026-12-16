@@ -411,6 +411,7 @@ LLAMA_TOKEN_ATTR_SINGLE_WORD = 1 << 9
 #     LLAMA_FTYPE_MOSTLY_Q1_0          = 40, // except 1d tensors
 #     LLAMA_FTYPE_MOSTLY_Q2_0          = 41, // except 1d tensors
 #     LLAMA_FTYPE_MOSTLY_F8_E4M3       = 42, // except 1d tensors
+#     LLAMA_FTYPE_MOSTLY_PTQ1_0        = 143, // except 1d tensors
 #
 #     LLAMA_FTYPE_GUESSED = 1024, // not specified in the model file
 # };
@@ -458,6 +459,7 @@ class llama_ftype(enum.IntEnum):
     LLAMA_FTYPE_MOSTLY_Q1_0 = 40
     LLAMA_FTYPE_MOSTLY_Q2_0 = 41
     LLAMA_FTYPE_MOSTLY_F8_E4M3 = 42
+    LLAMA_FTYPE_MOSTLY_PTQ1_0 = 143
     LLAMA_FTYPE_GUESSED = 1024
 
 # // Get the model file type (quantization) as a string, e.g. "Q8_0" or "Q4_K - Medium"
@@ -5962,6 +5964,41 @@ def llama_model_get_device(
     index returns NULL (None); ownership of the device is not transferred.
     """
     ...
+
+# struct llama_test_moe_cache_borrow_info {
+#     int32_t  n_layers;
+#     uint32_t n_tokens;
+#     int64_t  n_fill;
+# };
+class llama_test_moe_cache_borrow_info(ctypes.Structure):
+    """MoE layers held in a device's compute buffer, microbatch token limit and fill count."""
+
+    _fields_ = [
+        ("n_layers", ctypes.c_int32),
+        ("n_tokens", ctypes.c_uint32),
+        ("n_fill", ctypes.c_int64),
+    ]
+
+
+# LLAMA_API llama_test_moe_cache_borrow_info llama_test_get_moe_cache_borrow_info(
+#     const struct llama_context * ctx, ggml_backend_dev_t dev);
+@ctypes_function_llama_ext(
+    [
+        "llama_test_get_moe_cache_borrow_info",
+        "?llama_test_get_moe_cache_borrow_info@@YA?AUllama_test_moe_cache_borrow_info@@PEBUllama_context@@PEAUggml_backend_device@@@Z",
+        "__Z36llama_test_get_moe_cache_borrow_infoPK13llama_contextP19ggml_backend_device",
+        "_Z36llama_test_get_moe_cache_borrow_infoPK13llama_contextP19ggml_backend_device",
+    ],
+    [llama_context_p_ctypes, ctypes.c_void_p],
+    llama_test_moe_cache_borrow_info,
+    required=False,
+)
+def llama_test_get_moe_cache_borrow_info(
+    ctx: llama_context_p, dev: ctypes.c_void_p, /
+) -> llama_test_moe_cache_borrow_info:
+    """Return diagnostic counters by value. A context without an MoE cache returns zeros."""
+    ...
+
 
 # LLAMA_API void llama_model_set_attn_rot(struct llama_model * model, bool value);
 @ctypes_function_llama_ext(
