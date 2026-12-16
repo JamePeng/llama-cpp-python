@@ -57,13 +57,52 @@ def _required_model_path(variable):
 
 
 def test_native_context_parameter_layouts():
-    from llama_cpp import mtmd_cpp
+    """Compare ctypes layouts and enum values with the checked-out vendor sources."""
+    from llama_cpp import _ggml, mtmd_cpp
 
-    # Check native constructor/helper layouts against the current vendor headers.
+    vendor = Path(__file__).resolve().parents[1] / "vendor/llama.cpp"
+    modules = {"ggml": _ggml, "llama": llama_cpp, "mtmd": mtmd_cpp}
+    sources = {}
+
+    def read_body(path, kind, name):
+        """Read a C enum or struct body, ignoring commented-out declarations."""
+        if path not in sources:
+            source = (vendor / path).read_text(encoding="utf-8")
+            sources[path] = re.sub(r"/\*.*?\*/|//[^\n]*", "", source, flags=re.S)
+        match = re.search(rf"\b{kind}\s+{name}" r"\s*\{([^{}]*)\}", sources[path])
+        assert match, f"Missing {kind} {name} in {path}"
+        return match[1]
+
+    # Preserve explicit IDs and gaps as well as implicitly numbered entries.
+    for header, name, enum_type in (
+        ("ggml/include/ggml.h", "ggml_type", _ggml.GGMLType),
+        ("ggml/include/ggml.h", "ggml_ftype", _ggml.GGMLFType),
+        ("ggml/include/ggml-backend.h", "ggml_backend_buffer_usage", _ggml.GGMLBackendBufferUsage),
+        ("ggml/include/ggml-backend.h", "ggml_backend_dev_type", _ggml.GGMLBackendDevType),
+        ("ggml/include/ggml-backend.h", "ggml_backend_meta_split_axis", _ggml.GGMLBackendMetaSplitAxis),
+        ("include/llama.h", "llama_ftype", llama_cpp.llama_ftype),
+        ("tools/mtmd/mtmd.h", "mtmd_gen_audio_type", mtmd_cpp.mtmd_gen_audio_type),
+        ("tools/mtmd/mtmd-helper.h", "mtmd_helper_media_type", mtmd_cpp.mtmd_helper_media_type),
+    ):
+        body = read_body(header, "enum", name)
+        expected, value = {}, -1
+        for entry in filter(None, map(str.strip, body.split(","))):
+            key, explicit, number = entry.partition("=")
+            value = int(number, 0) if explicit else value + 1
+            expected[key.strip()] = value
+        assert enum_type.__members__ == expected, name
+
+    # ggml_context is opaque in ggml.h. Its layout lives in ggml.c.
     cases = (
+        ("ggml/src/ggml.c", "ggml_context"),
+        ("ggml/include/ggml-alloc.h", "ggml_tallocr"),
+        *(("ggml/include/ggml-backend.h", name) for name in (
+            "ggml_backend_feature", "ggml_backend_meta_split_state", "ggml_backend_graph_copy",
+        )),
         ("include/llama.h", "llama_model_params"),
         ("include/llama.h", "llama_context_params"),
         ("include/llama.h", "llama_model_quantize_params"),
+        ("src/llama-ext.h", "llama_test_moe_cache_borrow_info"),
         ("tools/mtmd/mtmd.h", "mtmd_context_params"),
         *(("tools/mtmd/mtmd.h", name) for name in (
             "mtmd_caps", "mtmd_gen_audio_info", "mtmd_gen_inp", "mtmd_gen_out", "mtmd_gen_state_params",
@@ -75,21 +114,12 @@ def test_native_context_parameter_layouts():
             'mtmd_helper_video_init_params', 'mtmd_helper_init_opt', 'mtmd_helper_media_meta',
         )),
     )
-    for header, name in (("mtmd.h", "mtmd_gen_audio_type"), ("mtmd-helper.h", "mtmd_helper_media_type")):
-        source = (Path(__file__).resolve().parents[1] / "vendor/llama.cpp/tools/mtmd" / header).read_text("utf8")
-        source = re.sub(r"//[^\n]*", "", source)
-        body = re.search(r"enum " + name + r"\s*\{([^}]+)\}", source)[1]
-        expected = [entry.strip() for entry in body.split(",") if entry.strip()]
-        assert list(getattr(mtmd_cpp, name).__members__) == expected
-        assert [int(value) for value in getattr(mtmd_cpp, name)] == list(range(len(expected)))
     for header, name in cases:
-        source = (Path(__file__).resolve().parents[1] / "vendor/llama.cpp" / header).read_text(encoding="utf-8")
-        source = re.sub(r"/\*.*?\*/|//[^\n]*", "", source, flags=re.S)
-        body = re.search(r"\bstruct\s+" + name + r"\s*\{([^{}]*)\}", source, re.S)[1]
+        body = read_body(header, "struct", name)
         scalars = {"uint32_t": ctypes.c_uint32, "int32_t": ctypes.c_int32,
                    "int": ctypes.c_int, "int64_t": ctypes.c_int64, "float": ctypes.c_float, "bool": ctypes.c_bool,
                    "size_t": ctypes.c_size_t, "llama_seq_id": ctypes.c_int32}
-        pointers = {"ggml_backend_sched_eval_callback", "ggml_abort_callback",
+        pointers = {"ggml_backend_sched_eval_callback", "ggml_abort_callback", "ggml_backend_buffer_t",
                     "mtmd_progress_callback", "ggml_backend_dev_t", "llama_progress_callback"}
         scalars['struct mtmd_helper_video_init_params'] = mtmd_cpp.mtmd_helper_video_init_params
         # Function-pointer fields have pointer storage; their signatures are checked separately.
@@ -98,7 +128,7 @@ def test_native_context_parameter_layouts():
         for declaration in body.split(";"):
             if not declaration.strip():
                 continue
-            match = re.fullmatch(r"\s*(.*?)\s+(\w+)\s*", declaration)
+            match = re.fullmatch(r"\s*(.*?)\s+(\w+)\s*(?:\[([^]]+)\])?\s*", declaration)
             assert match, f"Unsupported vendor declaration: {declaration}"
             c_type, field = " ".join(match[1].split()), match[2]
             if "*" in c_type or c_type in pointers:
@@ -108,15 +138,29 @@ def test_native_context_parameter_layouts():
             else:
                 assert c_type in scalars, f"Unsupported vendor field type: {c_type}"
                 field_type = scalars[c_type]
+            if match[3]:
+                # Fixed arrays may use a product of literals and header constants.
+                count = 1
+                for factor in map(str.strip, match[3].split("*")):
+                    if not factor.isdecimal():
+                        define = re.search(rf"^#define\s+{factor}\s+(\d+)\b", sources[header], re.M)
+                        assert define, f"Unknown array bound: {factor}"
+                        factor = define[1]
+                    count *= int(factor)
+                field_type *= count
             fields.append((field, field_type))
         expected = type("VendorParams", (ctypes.Structure,), {"_fields_": fields})
-        actual = getattr(llama_cpp if name.startswith("llama_") else mtmd_cpp, name)
+        module = modules[name.partition("_")[0]]
+        actual = getattr(module, name)
+        if not hasattr(actual, "_fields_"):  # A C struct tag may also name a function.
+            actual = getattr(module, name + "_t")
         assert [field for field, _ in actual._fields_] == [field for field, _ in fields], name
         assert (ctypes.sizeof(actual), ctypes.alignment(actual)) == (ctypes.sizeof(expected), ctypes.alignment(expected)), name
         for (field, actual_type), (_, expected_type) in zip(actual._fields_, fields):
             assert getattr(actual, field).offset == getattr(expected, field).offset, (name, field)
-            if expected_type is ctypes.c_bool:
-                assert actual_type is ctypes.c_bool, (name, field)
+            # Pointer declarations may use typed handles or callbacks. Preserve scalar signedness.
+            if expected_type is not ctypes.c_void_p:
+                assert actual_type is expected_type, (name, field)
             assert (ctypes.sizeof(actual_type), ctypes.alignment(actual_type)) == (ctypes.sizeof(expected_type), ctypes.alignment(expected_type)), (name, field)
 
 
