@@ -1370,6 +1370,7 @@ def mtmd_audio_stream_get_n_rows_flushed(stream: mtmd_audio_stream_p) -> int:
 #     MTMD_GEN_AUDIO_TYPE_KOKORO,
 #     MTMD_GEN_AUDIO_TYPE_TINY_VOCA,
 #     MTMD_GEN_AUDIO_TYPE_VOXCPM2,
+#     MTMD_GEN_AUDIO_TYPE_REVERB,
 # };
 class mtmd_gen_audio_type(enum.IntEnum):
     """Generated audio pipeline type."""
@@ -1388,6 +1389,7 @@ class mtmd_gen_audio_type(enum.IntEnum):
     MTMD_GEN_AUDIO_TYPE_KOKORO    = 12
     MTMD_GEN_AUDIO_TYPE_TINY_VOCA = 13
     MTMD_GEN_AUDIO_TYPE_VOXCPM2   = 14
+    MTMD_GEN_AUDIO_TYPE_REVERB    = 15
 
 # struct mtmd_gen_audio_info {
 #     enum mtmd_gen_audio_type type;
@@ -1489,6 +1491,9 @@ class mtmd_gen_process_type(enum.IntEnum):
 
 #     // for MTMD_GEN_PROCESS_TYPE_GEN_WAV
 #     // pass either codes (discrete) or feats (continuous), depending on the pipeline
+#     // Reverb GEN_CODE maps 8 codes per frame (1024 = mask) to backbone rows,
+#     // or hidden states in feats to 8 * 1025 logits per row.
+#     // Reverb GEN_WAV accepts up to 96 frames of codes per call.
 #     int32_t * codes;
 #     size_t    n_codes;
 #     const float * feats;
