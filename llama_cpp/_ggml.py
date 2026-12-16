@@ -168,7 +168,8 @@ class GGMLStatus(enum.IntEnum):
 #     GGML_TYPE_Q1_0    = 41,
 #     GGML_TYPE_Q2_0    = 42,
 #     GGML_TYPE_F8_E4M3 = 43,
-#     GGML_TYPE_COUNT   = 44,
+#     GGML_TYPE_PTQ1_0  = 143, // ternary, group 128
+#     GGML_TYPE_COUNT   = 144,
 # };
 class GGMLType(enum.IntEnum):
     GGML_TYPE_F32  = 0
@@ -207,7 +208,8 @@ class GGMLType(enum.IntEnum):
     GGML_TYPE_Q1_0 = 41
     GGML_TYPE_Q2_0 = 42
     GGML_TYPE_F8_E4M3 = 43
-    GGML_TYPE_COUNT = 44
+    GGML_TYPE_PTQ1_0 = 143
+    GGML_TYPE_COUNT = 144
 
 
 # GGML_API bool ggml_needs_scale(enum ggml_type type);
@@ -282,6 +284,7 @@ class GGMLOpHint(enum.IntEnum):
 #     GGML_FTYPE_MOSTLY_Q1_0    = 27, // except 1d tensors
 #     GGML_FTYPE_MOSTLY_Q2_0    = 28, // except 1d tensors
 #     GGML_FTYPE_MOSTLY_F8_E4M3 = 29, // except 1d tensors
+#     GGML_FTYPE_MOSTLY_PTQ1_0  = 129, // except 1d tensors
 # };
 class GGMLFType(enum.IntEnum):
     GGML_FTYPE_UNKNOWN        = -1
@@ -313,6 +316,7 @@ class GGMLFType(enum.IntEnum):
     GGML_FTYPE_MOSTLY_Q1_0    = 27
     GGML_FTYPE_MOSTLY_Q2_0    = 28
     GGML_FTYPE_MOSTLY_F8_E4M3 = 29
+    GGML_FTYPE_MOSTLY_PTQ1_0  = 129
 
 
 # // available tensor operations:
@@ -719,6 +723,7 @@ GGML_OBJECT_SIZE = ctypes.sizeof(ggml_object)
 #     int    n_objects;
 #     struct ggml_object * objects_begin;
 #     struct ggml_object * objects_end;
+#     enum ggml_type compute_type;
 # };
 class ggml_context(ctypes.Structure):
 
@@ -730,6 +735,7 @@ class ggml_context(ctypes.Structure):
         n_objects: int
         objects_begin: ggml_object_p # type: ignore
         objects_end: ggml_object_p   # type: ignore
+        compute_type: int
 
     _fields_ = [
         ("mem_size", ctypes.c_size_t),
@@ -739,6 +745,7 @@ class ggml_context(ctypes.Structure):
         ("n_objects", ctypes.c_int),
         ("objects_begin", ggml_object_p),
         ("objects_end", ggml_object_p),
+        ("compute_type", ctypes.c_int),
     ]
 
 ggml_context_p = ctypes.POINTER(ggml_context)
@@ -833,6 +840,34 @@ ggml_tensor._fields_ = [
         ("extra", ctypes.c_void_p),
         ("padding", ctypes.c_char * 8),
 ]
+
+
+# GGML_API void ggml_set_compute_type(struct ggml_context * ctx, enum ggml_type type);
+@ggml_base_function("ggml_set_compute_type", [ggml_context_p, ctypes.c_int], None, required=False)
+def ggml_set_compute_type(ctx: ggml_context_p, type: int, /) -> None:
+    """Set the result type of subsequent MUL_MAT and MUL_MAT_ID operations.
+
+    Only F32 (default) and BF16 are valid. Check backend support before using BF16.
+    """
+    ...
+
+
+# GGML_API enum ggml_type ggml_get_compute_type(const struct ggml_context * ctx);
+@ggml_base_function("ggml_get_compute_type", [ggml_context_p], ctypes.c_int, required=False)
+def ggml_get_compute_type(ctx: ggml_context_p, /) -> int:
+    """Return the context's current matrix multiplication result type."""
+    ...
+
+
+# GGML_API void ggml_set_type(struct ggml_tensor * tensor, enum ggml_type type);
+@ggml_base_function("ggml_set_type", [ggml_tensor_p, ctypes.c_int], None, required=False)
+def ggml_set_type(tensor: ggml_tensor_p, type: int, /) -> None:
+    """Override one MUL_MAT or MUL_MAT_ID result with F32 or BF16.
+
+    Call immediately after creating the operation in a no_alloc context,
+    before creating consumers. The result must be unallocated and cannot be a view.
+    """
+    ...
 
 
 # GGML_API struct ggml_tensor * ggml_mul_mat_ext(
@@ -1208,6 +1243,9 @@ ggml_backend_t = NewType(
     "ggml_backend_t",
     ctypes.c_void_p,
 )
+
+# typedef void * ggml_backend_graph_plan_t;
+ggml_backend_graph_plan_t = NewType("ggml_backend_graph_plan_t", ctypes.c_void_p)
 
 # typedef struct ggml_backend_reg * ggml_backend_reg_t;
 ggml_backend_reg_t = NewType(
@@ -1674,21 +1712,21 @@ def ggml_backend_view_init(tensor):
 
 # GGML_API ggml_backend_graph_plan_t ggml_backend_graph_plan_create(ggml_backend_t backend, struct ggml_cgraph * cgraph);
 @ggml_base_function("ggml_backend_graph_plan_create", [ctypes.c_void_p, ctypes.c_void_p], ctypes.c_void_p)
-def ggml_backend_graph_plan_create(backend, graph):
+def ggml_backend_graph_plan_create(backend: ggml_backend_t, graph) -> ggml_backend_graph_plan_t:
     """Create a reusable compute plan; free it with the same backend."""
     ...
 
 
 # GGML_API void ggml_backend_graph_plan_free (ggml_backend_t backend, ggml_backend_graph_plan_t plan);
 @ggml_base_function("ggml_backend_graph_plan_free", [ctypes.c_void_p, ctypes.c_void_p], None)
-def ggml_backend_graph_plan_free(backend, plan):
+def ggml_backend_graph_plan_free(backend: ggml_backend_t, plan: ggml_backend_graph_plan_t) -> None:
     """Release a compute plan created for this backend."""
     ...
 
 
 # GGML_API enum ggml_status ggml_backend_graph_plan_compute (ggml_backend_t backend, ggml_backend_graph_plan_t plan);
 @ggml_base_function("ggml_backend_graph_plan_compute", [ctypes.c_void_p, ctypes.c_void_p], ctypes.c_int)
-def ggml_backend_graph_plan_compute(backend, plan):
+def ggml_backend_graph_plan_compute(backend: ggml_backend_t, plan: ggml_backend_graph_plan_t) -> int:
     """Execute a graph plan and return a ggml_status value."""
     ...
 
@@ -1978,7 +2016,12 @@ def ggml_backend_reg_get_proc_address(reg: ggml_backend_reg_t, name: bytes) -> O
     ...
 
 
-# Cast the address returned by ggml_backend_reg_get_proc_address to this type.
+# Cast non-null ggml_backend_reg_get_proc_address results to the matching prototype.
+# typedef void * (*ggml_backend_comm_init_t)(ggml_backend_t * backends, size_t n_backends);
+ggml_backend_comm_init_t = ctypes.CFUNCTYPE(
+    ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t,
+)
+
 # Keep the bootstrap callback and its user data alive for the native call.
 # typedef bool (*ggml_backend_comm_bootstrap_callback)(void * user_data, const void * send_buf, void * recv_buf, size_t size);
 ggml_backend_comm_bootstrap_callback = ctypes.CFUNCTYPE(
@@ -1989,6 +2032,42 @@ ggml_backend_comm_init_rank_t = ctypes.CFUNCTYPE(
     ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
     ggml_backend_comm_bootstrap_callback, ctypes.c_void_p,
 )
+
+# typedef void (*ggml_backend_comm_free_t)(void * comm_ctx);
+ggml_backend_comm_free_t = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
+
+# typedef bool (*ggml_backend_comm_allreduce_tensor_t)(void * comm_ctx, struct ggml_tensor ** tensors);
+ggml_backend_comm_allreduce_tensor_t = ctypes.CFUNCTYPE(
+    ctypes.c_bool, ctypes.c_void_p, ctypes.POINTER(ggml_tensor_p),
+)
+
+# typedef ggml_backend_buffer_type_t (*ggml_backend_split_buffer_type_t)(int main_device, const float * tensor_split);
+ggml_backend_split_buffer_type_t = ctypes.CFUNCTYPE(
+    ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_float),
+)
+
+# typedef void (*ggml_backend_set_n_threads_t)(ggml_backend_t backend, int n_threads);
+ggml_backend_set_n_threads_t = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_int)
+
+# typedef ggml_backend_buffer_type_t * (*ggml_backend_dev_get_extra_bufts_t)(ggml_backend_dev_t device);
+ggml_backend_dev_get_extra_bufts_t = ctypes.CFUNCTYPE(ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p)
+
+# typedef void (*ggml_backend_dev_graph_preprocess_t)(ggml_backend_dev_t device, const struct ggml_cgraph * graph);
+ggml_backend_dev_graph_preprocess_t = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)
+
+# typedef void (*ggml_backend_set_abort_callback_t)(ggml_backend_t backend, ggml_abort_callback abort_callback, void * abort_callback_data);
+ggml_backend_set_abort_callback_t = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ggml_abort_callback, ctypes.c_void_p)
+
+
+# struct ggml_backend_feature { const char * name; const char * value; };
+class ggml_backend_feature(ctypes.Structure):
+    """Entry in a backend-owned feature array terminated by a null name."""
+
+    _fields_ = [("name", ctypes.c_char_p), ("value", ctypes.c_char_p)]
+
+
+# typedef struct ggml_backend_feature * (*ggml_backend_get_features_t)(ggml_backend_reg_t reg);
+ggml_backend_get_features_t = ctypes.CFUNCTYPE(ctypes.POINTER(ggml_backend_feature), ctypes.c_void_p)
 
 
 # //
@@ -2144,6 +2223,8 @@ def ggml_backend_load_all_from_path(dir_path: ctypes.c_char_p):
 
 
 # // Meta backend
+GGML_BACKEND_META_MAX_DEVICES = 16
+
 # Meta split axis is an enum (C int); the returned string is owned by ggml.
 # enum ggml_backend_meta_split_axis {
 #     GGML_BACKEND_SPLIT_AXIS_0 = 0,
@@ -2173,6 +2254,179 @@ def ggml_backend_meta_split_axis_name(split_axis):
     ...
 
 
+class ggml_backend_meta_split_state(ctypes.Structure):
+    """Per-segment device slice lengths and repetition counts for a tensor."""
+
+    _fields_ = [
+        ("axis", ctypes.c_int),
+        ("ne", ctypes.c_int64 * (16 * GGML_BACKEND_META_MAX_DEVICES)),
+        ("nr", ctypes.c_uint32 * 16),
+        ("n_segments", ctypes.c_uint32),
+    ]
+
+
+# typedef struct ggml_backend_meta_split_state (*ggml_backend_meta_get_split_state_t)(
+#     const struct ggml_tensor * tensor, void * userdata);
+# ctypes can call a native function returning a struct by value, but cannot wrap a Python callable this way.
+ggml_backend_meta_get_split_state_t = ctypes.CFUNCTYPE(
+    ggml_backend_meta_split_state, ggml_tensor_p, ctypes.c_void_p,
+)
+
+
+# GGML_API ggml_backend_dev_t ggml_backend_meta_device(ggml_backend_dev_t * devs, size_t n_devs,
+#     ggml_backend_meta_get_split_state_t get_split_state, void * get_split_state_ud);
+@ggml_base_function(
+    "ggml_backend_meta_device",
+    [ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t, ggml_backend_meta_get_split_state_t, ctypes.c_void_p],
+    ctypes.c_void_p, required=False,
+)
+def ggml_backend_meta_device(devs, n_devs: int, get_split_state, get_split_state_ud, /) -> ggml_backend_dev_t:
+    """Get a cached meta device for up to GGML_BACKEND_META_MAX_DEVICES devices.
+
+    Pass ggml_backend_meta_get_split_state_t(native_address). Keep the callback
+    owner and user data alive for all uses of the device.
+    """
+    ...
+
+
+# // Tensor allocator (ggml-alloc.h)
+class ggml_tallocr(ctypes.Structure):
+    """Allocation cursor over a caller-owned backend buffer."""
+
+    _fields_ = [
+        ("buffer", ctypes.c_void_p),
+        ("base", ctypes.c_void_p),
+        ("alignment", ctypes.c_size_t),
+        ("offset", ctypes.c_size_t),
+    ]
+
+
+# GGML_API struct ggml_tallocr ggml_tallocr_new(ggml_backend_buffer_t buffer);
+@ggml_base_function("ggml_tallocr_new", [ctypes.c_void_p], ggml_tallocr, required=False)
+def ggml_tallocr_new(buffer: ggml_backend_buffer_t, /) -> ggml_tallocr:
+    """Create a tensor allocator over an existing buffer."""
+    ...
+
+
+# GGML_API enum ggml_status ggml_tallocr_alloc(struct ggml_tallocr * talloc, struct ggml_tensor * tensor);
+@ggml_base_function("ggml_tallocr_alloc", [ctypes.POINTER(ggml_tallocr), ggml_tensor_p], ctypes.c_int, required=False)
+def ggml_tallocr_alloc(talloc, tensor, /) -> int:
+    """Allocate one tensor and advance the cursor. Insufficient buffer space aborts ggml."""
+    ...
+
+
+# // Graph allocator (ggml-alloc.h)
+# typedef struct ggml_gallocr * ggml_gallocr_t;
+ggml_gallocr_t = NewType("ggml_gallocr_t", ctypes.c_void_p)
+
+
+# GGML_API ggml_gallocr_t ggml_gallocr_new(ggml_backend_buffer_type_t buft);
+@ggml_base_function("ggml_gallocr_new", [ctypes.c_void_p], ctypes.c_void_p, required=False)
+def ggml_gallocr_new(buft: ggml_backend_buffer_type_t, /) -> ggml_gallocr_t:
+    """Create a graph allocator for one backend buffer type."""
+    ...
+
+
+# GGML_API ggml_gallocr_t ggml_gallocr_new_n(ggml_backend_buffer_type_t * bufts, int n_bufs);
+@ggml_base_function(
+    "ggml_gallocr_new_n", [ctypes.POINTER(ctypes.c_void_p), ctypes.c_int], ctypes.c_void_p, required=False,
+)
+def ggml_gallocr_new_n(bufts, n_bufs: int, /) -> ggml_gallocr_t:
+    """Create a graph allocator for an array of buffer types."""
+    ...
+
+
+# GGML_API void ggml_gallocr_free(ggml_gallocr_t galloc);
+@ggml_base_function("ggml_gallocr_free", [ctypes.c_void_p], None, required=False)
+def ggml_gallocr_free(galloc: ggml_gallocr_t, /) -> None:
+    """Release one allocator. The last allocator frees the shared buffers."""
+    ...
+
+
+# GGML_API bool ggml_gallocr_reserve(ggml_gallocr_t galloc, struct ggml_cgraph * graph);
+@ggml_base_function("ggml_gallocr_reserve", [ctypes.c_void_p, ctypes.c_void_p], ctypes.c_bool, required=False)
+def ggml_gallocr_reserve(galloc: ggml_gallocr_t, graph, /) -> bool:
+    """Reserve buffers from a sizing graph without allocating its tensors."""
+    ...
+
+
+_gallocr_reserve_n_args = [
+    ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+]
+
+
+# GGML_API void ggml_gallocr_reserve_n_size(ggml_gallocr_t galloc, struct ggml_cgraph * graph,
+#     const int * node_buffer_ids, const int * leaf_buffer_ids, size_t * sizes);
+@ggml_base_function(
+    "ggml_gallocr_reserve_n_size", [*_gallocr_reserve_n_args, ctypes.POINTER(ctypes.c_size_t)], None, required=False,
+)
+def ggml_gallocr_reserve_n_size(galloc: ggml_gallocr_t, graph, node_buffer_ids, leaf_buffer_ids, sizes, /) -> None:
+    """Write one size_t byte count per buffer to sizes without allocating buffers."""
+    ...
+
+
+# GGML_API bool ggml_gallocr_reserve_n(ggml_gallocr_t galloc, struct ggml_cgraph * graph,
+#     const int * node_buffer_ids, const int * leaf_buffer_ids);
+@ggml_base_function("ggml_gallocr_reserve_n", _gallocr_reserve_n_args, ctypes.c_bool, required=False)
+def ggml_gallocr_reserve_n(galloc: ggml_gallocr_t, graph, node_buffer_ids, leaf_buffer_ids, /) -> bool:
+    """Reserve buffers using one buffer ID per graph node and leaf."""
+    ...
+
+
+# GGML_API bool ggml_gallocr_alloc_graph(ggml_gallocr_t galloc, struct ggml_cgraph * graph);
+@ggml_base_function("ggml_gallocr_alloc_graph", [ctypes.c_void_p, ctypes.c_void_p], ctypes.c_bool, required=False)
+def ggml_gallocr_alloc_graph(galloc: ggml_gallocr_t, graph, /) -> bool:
+    """Allocate graph tensors, growing the shared buffers if necessary."""
+    ...
+
+
+# GGML_API size_t ggml_gallocr_get_buffer_size(ggml_gallocr_t galloc, int buffer_id);
+@ggml_base_function("ggml_gallocr_get_buffer_size", [ctypes.c_void_p, ctypes.c_int], ctypes.c_size_t, required=False)
+def ggml_gallocr_get_buffer_size(galloc: ggml_gallocr_t, buffer_id: int, /) -> int:
+    """Return the allocated size in bytes for a buffer index."""
+    ...
+
+
+# GGML_API ggml_gallocr_t ggml_gallocr_new_child(ggml_gallocr_t parent);
+@ggml_base_function("ggml_gallocr_new_child", [ctypes.c_void_p], ctypes.c_void_p, required=False)
+def ggml_gallocr_new_child(parent: ggml_gallocr_t, /) -> ggml_gallocr_t:
+    """Share the parent's buffers. Run graphs serially and free each allocator separately."""
+    ...
+
+
+# GGML_API bool ggml_gallocr_can_reuse(ggml_gallocr_t galloc);
+@ggml_base_function("ggml_gallocr_can_reuse", [ctypes.c_void_p], ctypes.c_bool, required=False)
+def ggml_gallocr_can_reuse(galloc: ggml_gallocr_t, /) -> bool:
+    """Return whether the last graph allocation still refers to valid buffers."""
+    ...
+
+
+# GGML_API size_t ggml_backend_alloc_ctx_tensors_from_buft_size(struct ggml_context * ctx, ggml_backend_buffer_type_t buft);
+@ggml_base_function(
+    "ggml_backend_alloc_ctx_tensors_from_buft_size", [ggml_context_p, ctypes.c_void_p], ctypes.c_size_t, required=False,
+)
+def ggml_backend_alloc_ctx_tensors_from_buft_size(ctx, buft: ggml_backend_buffer_type_t, /) -> int:
+    """Measure the buffer needed for unallocated context tensors in bytes."""
+    ...
+
+
+# GGML_API struct ggml_backend_buffer * ggml_backend_alloc_ctx_tensors_from_buft(
+#     struct ggml_context * ctx, ggml_backend_buffer_type_t buft);
+@ggml_base_function(
+    "ggml_backend_alloc_ctx_tensors_from_buft", [ggml_context_p, ctypes.c_void_p], ctypes.c_void_p, required=False,
+)
+def ggml_backend_alloc_ctx_tensors_from_buft(ctx, buft: ggml_backend_buffer_type_t, /) -> Optional[ggml_backend_buffer_t]:
+    """Allocate context tensors in a chosen buffer type. Release the result with ggml_backend_buffer_free."""
+    ...
+
+
+# GGML_API struct ggml_backend_buffer * ggml_backend_alloc_ctx_tensors(struct ggml_context * ctx, ggml_backend_t backend);
+@ggml_base_function("ggml_backend_alloc_ctx_tensors", [ggml_context_p, ctypes.c_void_p], ctypes.c_void_p, required=False)
+def ggml_backend_alloc_ctx_tensors(ctx, backend: ggml_backend_t, /) -> Optional[ggml_backend_buffer_t]:
+    """Allocate context tensors on a backend. Release any returned buffer with ggml_backend_buffer_free."""
+    ...
+
+
 # // Backend scheduler
 # typedef struct ggml_backend_sched * ggml_backend_sched_t;
 ggml_backend_sched_t = NewType(
@@ -2181,8 +2435,6 @@ ggml_backend_sched_t = NewType(
 )
 
 
-# Keep the backend and buffer-type arrays alive for ggml_backend_sched_new.
-# The backend instances must outlive the scheduler.
 # // Evaluation callback for each node in the graph (set with ggml_backend_sched_set_eval_callback)
 # // when ask == true, the scheduler wants to know if the user wants to observe this node
 # // this allows the scheduler to batch nodes together in order to evaluate them in a single call
@@ -2190,6 +2442,13 @@ ggml_backend_sched_t = NewType(
 # typedef bool (*ggml_backend_sched_eval_callback)(struct ggml_tensor * t, bool ask, void * user_data);
 ggml_backend_sched_eval_callback = ctypes.CFUNCTYPE(
     ctypes.c_bool, ggml_tensor_p, ctypes.c_bool, ctypes.c_void_p
+)
+
+
+# typedef bool (*ggml_backend_sched_copy_callback)(ggml_backend_t backend, const struct ggml_tensor * src,
+#     struct ggml_tensor * dst, struct ggml_cgraph * graph, void * user_data);
+ggml_backend_sched_copy_callback = ctypes.CFUNCTYPE(
+    ctypes.c_bool, ctypes.c_void_p, ggml_tensor_p, ggml_tensor_p, ctypes.c_void_p, ctypes.c_void_p,
 )
 
 
@@ -2201,10 +2460,18 @@ ggml_backend_sched_realloc_callback = ctypes.CFUNCTYPE(
 )
 
 
-# GGML_API ggml_backend_sched_t ggml_backend_sched_new(ggml_backend_t * backends, ggml_backend_buffer_type_t * bufts, int n_backends, size_t graph_size, bool parallel, bool op_offload);
-@ggml_base_function("ggml_backend_sched_new", [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.c_size_t, ctypes.c_bool, ctypes.c_bool], ctypes.c_void_p)
+# Both scheduler constructors copy the handles. The backend instances must outlive their schedulers.
+_sched_new_args = [
+    ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+    ctypes.c_int, ctypes.c_size_t, ctypes.c_bool, ctypes.c_bool,
+]
+
+
+# GGML_API ggml_backend_sched_t ggml_backend_sched_new(ggml_backend_t * backends,
+#     ggml_backend_buffer_type_t * bufts, int n_backends, size_t graph_size, bool parallel, bool op_offload);
+@ggml_base_function("ggml_backend_sched_new", _sched_new_args, ctypes.c_void_p)
 def ggml_backend_sched_new(backends, bufts, n_backends, graph_size, parallel, op_offload):
-    """Create a scheduler; its backends must remain alive until the scheduler is freed."""
+    """Create a scheduler whose backends must remain alive until it is freed."""
     ...
 
 
@@ -2226,6 +2493,28 @@ def ggml_backend_sched_reserve_size(sched, measure_graph, sizes):
 @ggml_base_function("ggml_backend_sched_reserve", [ctypes.c_void_p, ctypes.c_void_p], ctypes.c_bool)
 def ggml_backend_sched_reserve(sched, measure_graph):
     """Reserve scheduler buffers for a measure graph; return whether it succeeded."""
+    ...
+
+
+# GGML_API ggml_backend_sched_t ggml_backend_sched_new_child(ggml_backend_sched_t parent,
+#     ggml_backend_t * backends, ggml_backend_buffer_type_t * bufts, int n_backends,
+#     size_t graph_size, bool parallel, bool op_offload);
+@ggml_base_function(
+    "ggml_backend_sched_new_child", [ctypes.c_void_p, *_sched_new_args], ctypes.c_void_p, required=False,
+)
+def ggml_backend_sched_new_child(parent, backends, bufts, n_backends, graph_size, parallel, op_offload):
+    """Create a scheduler sharing the parent's compute buffers.
+
+    Match the parent's devices and buffer types in order. Synchronize before
+    switching schedulers and release each scheduler with ggml_backend_sched_free.
+    """
+    ...
+
+
+# GGML_API bool ggml_backend_sched_can_reuse(ggml_backend_sched_t sched);
+@ggml_base_function("ggml_backend_sched_can_reuse", [ctypes.c_void_p], ctypes.c_bool, required=False)
+def ggml_backend_sched_can_reuse(sched: ggml_backend_sched_t, /) -> bool:
+    """Check whether the scheduled graph's allocation is still valid after sharing buffers."""
     ...
 
 
@@ -2274,7 +2563,7 @@ def ggml_backend_sched_get_buffer_size(sched, backend):
 # GGML_API void ggml_backend_sched_set_tensor_backend(ggml_backend_sched_t sched, struct ggml_tensor * node, ggml_backend_t backend);
 @ggml_base_function("ggml_backend_sched_set_tensor_backend", [ctypes.c_void_p, ggml_tensor_p, ctypes.c_void_p], None)
 def ggml_backend_sched_set_tensor_backend(sched, node, backend):
-    """Assign a graph node to a backend before graph allocation."""
+    """Assign a node to a backend. Call ggml_backend_sched_alloc_graph before compute to preserve the assignment."""
     ...
 
 
@@ -2332,6 +2621,21 @@ def ggml_backend_sched_reset(sched):
 @ggml_base_function("ggml_backend_sched_set_eval_callback", [ctypes.c_void_p, ggml_backend_sched_eval_callback, ctypes.c_void_p], None)
 def ggml_backend_sched_set_eval_callback(sched, callback, user_data):
     """Set a node callback; keep the CFUNCTYPE object alive until replaced or freed."""
+    ...
+
+
+# GGML_API void ggml_backend_sched_set_copy_callback(ggml_backend_sched_t sched,
+#     ggml_backend_sched_copy_callback callback, void * user_data);
+@ggml_base_function(
+    "ggml_backend_sched_set_copy_callback",
+    [ctypes.c_void_p, ggml_backend_sched_copy_callback, ctypes.c_void_p], None, required=False,
+)
+def ggml_backend_sched_set_copy_callback(sched: ggml_backend_sched_t, callback, user_data, /) -> None:
+    """Intercept host weight copies. Return false to let ggml copy the entire weight.
+
+    Keep the callback and user data alive until replaced or the scheduler is freed.
+    Pass ggml_backend_sched_copy_callback() to clear the callback.
+    """
     ...
 
 
@@ -2469,3 +2773,57 @@ class ggml_cgraph(ctypes.Structure):
         ("order", ctypes.c_int),
         ("uid", ctypes.c_uint64),
     ]
+
+
+# The C struct tag shares its name with the function that returns it.
+class ggml_backend_graph_copy_t(ctypes.Structure):
+    """Graph copy and its owned buffer and contexts, passed by value."""
+
+    _fields_ = [
+        ("buffer", ctypes.c_void_p),
+        ("ctx_allocated", ggml_context_p),
+        ("ctx_unallocated", ggml_context_p),
+        ("graph", ctypes.POINTER(ggml_cgraph)),
+    ]
+
+
+# GGML_API struct ggml_backend_graph_copy ggml_backend_graph_copy(ggml_backend_t backend, struct ggml_cgraph * graph);
+@ggml_base_function(
+    "ggml_backend_graph_copy", [ctypes.c_void_p, ctypes.c_void_p], ggml_backend_graph_copy_t, required=False,
+)
+def ggml_backend_graph_copy(backend: ggml_backend_t, graph, /) -> ggml_backend_graph_copy_t:
+    """Copy a graph to a backend. A null buffer indicates failure."""
+    ...
+
+
+# GGML_API void ggml_backend_graph_copy_free(struct ggml_backend_graph_copy copy);
+@ggml_base_function("ggml_backend_graph_copy_free", [ggml_backend_graph_copy_t], None, required=False)
+def ggml_backend_graph_copy_free(copy: ggml_backend_graph_copy_t, /) -> None:
+    """Release the graph copy and its resources exactly once."""
+    ...
+
+
+# typedef bool (*ggml_backend_eval_callback)(int node_index, struct ggml_tensor * t1,
+#     struct ggml_tensor * t2, void * user_data);
+ggml_backend_eval_callback = ctypes.CFUNCTYPE(
+    ctypes.c_bool, ctypes.c_int, ggml_tensor_p, ggml_tensor_p, ctypes.c_void_p,
+)
+
+
+# GGML_API bool ggml_backend_compare_graph_backend(ggml_backend_t backend1, ggml_backend_t backend2,
+#     struct ggml_cgraph * graph, ggml_backend_eval_callback callback, void * user_data,
+#     struct ggml_tensor const * const * test_nodes, size_t num_test_nodes);
+@ggml_base_function(
+    "ggml_backend_compare_graph_backend",
+    [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ggml_backend_eval_callback,
+     ctypes.c_void_p, ctypes.POINTER(ggml_tensor_p), ctypes.c_size_t],
+    ctypes.c_bool, required=False,
+)
+def ggml_backend_compare_graph_backend(
+    backend1: ggml_backend_t, backend2: ggml_backend_t, graph, callback, user_data, test_nodes, num_test_nodes: int, /
+) -> bool:
+    """Run both backends and report tensor pairs to the callback. Track equality in the callback.
+
+    Pass None and zero for node-by-node comparison, or select nodes to inspect after full graph execution.
+    """
+    ...
