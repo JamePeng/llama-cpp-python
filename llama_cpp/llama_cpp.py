@@ -5678,6 +5678,23 @@ def llama_arch_supports_save(arch: int) -> bool:
     ...
 
 
+# LLAMA_API bool llama_set_embeddings_layer_inp_attn(struct llama_context * ctx, bool value);
+@ctypes_function_llama_ext(
+    [
+        "llama_set_embeddings_layer_inp_attn",
+        "?llama_set_embeddings_layer_inp_attn@@YA_NPEAUllama_context@@_N@Z",
+        "__Z35llama_set_embeddings_layer_inp_attnP13llama_contextb",
+        "_Z35llama_set_embeddings_layer_inp_attnP13llama_contextb",
+    ],
+    [llama_context_p_ctypes, ctypes.c_bool],
+    ctypes.c_bool,
+    required=False,
+)
+def llama_set_embeddings_layer_inp_attn(ctx: llama_context_p, value: bool, /) -> bool:
+    """Select attention inputs for enabled layer taps. Return False if unsupported."""
+    ...
+
+
 # // Reserve a new compute graph. It is valid until the next call to llama_graph_reserve.
 # LLAMA_API struct ggml_cgraph * llama_graph_reserve(
 #         struct llama_context * ctx,
@@ -5997,6 +6014,23 @@ def llama_test_get_moe_cache_borrow_info(
     ctx: llama_context_p, dev: ctypes.c_void_p, /
 ) -> llama_test_moe_cache_borrow_info:
     """Return diagnostic counters by value. A context without an MoE cache returns zeros."""
+    ...
+
+
+# LLAMA_API uint64_t llama_state_seq_compat_id(const llama_context * ctx);
+@ctypes_function_llama_ext(
+    [
+        "llama_state_seq_compat_id",
+        "?llama_state_seq_compat_id@@YA_KPEBUllama_context@@@Z",
+        "__Z25llama_state_seq_compat_idPK13llama_context",
+        "_Z25llama_state_seq_compat_idPK13llama_context",
+    ],
+    [llama_context_p_ctypes],
+    ctypes.c_uint64,
+    required=False,
+)
+def llama_state_seq_compat_id(ctx: llama_context_p, /) -> int:
+    """Return the sequence layout and RoPE compatibility ID, independent of token history."""
     ...
 
 

@@ -980,6 +980,11 @@ class LlamaContext:
         self._assert_ctx()
         return llama_cpp.llama_state_save_file(self.ctx, path_session, tokens, n_token_count)
 
+    def state_seq_compat_id(self) -> int:
+        """Return the native compatibility ID for sequence layout and RoPE settings."""
+        self._assert_ctx()
+        return llama_cpp.llama_state_seq_compat_id(self.ctx)
+
     def get_state_seq_size(self, seq_id: int) -> int:
         """Return the exact host-serialized state size for one sequence."""
         self._assert_ctx()
@@ -1560,6 +1565,11 @@ class LlamaContext:
         if layer_id < 0:
             raise ValueError("layer_id must be non-negative")
         llama_cpp.llama_set_embeddings_layer_inp(self.ctx, layer_id, enabled)
+
+    def set_embeddings_layer_inp_attn(self, enabled: bool) -> bool:
+        """Select attention inputs for all enabled taps before decoding, if supported."""
+        self._assert_ctx()
+        return llama_cpp.llama_set_embeddings_layer_inp_attn(self.ctx, enabled)
 
     def get_embeddings_layer_inp(self, layer_id: int):
         """Synchronize and return captured input activations for ``layer_id``.
