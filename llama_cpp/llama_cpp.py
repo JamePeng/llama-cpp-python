@@ -1215,6 +1215,29 @@ class llama_model_imatrix_data(ctypes.Structure):
 llama_model_imatrix_data_p = ctypes.POINTER(llama_model_imatrix_data)
 
 
+# struct llama_model_probe_data {
+#     const char *   name;
+#     enum ggml_type type;
+#     double         dkl;
+# };
+class llama_model_probe_data(ctypes.Structure):
+    """Measured delta-KL for one tensor and candidate quantization type."""
+
+    _fields_ = [
+        ("name", ctypes.c_char_p),
+        ("type", ctypes.c_int),
+        ("dkl", ctypes.c_double),
+    ]
+
+    if TYPE_CHECKING:
+        name: Optional[bytes]
+        type: int
+        dkl: float
+
+
+llama_model_probe_data_p = ctypes.POINTER(llama_model_probe_data)
+
+
 # // model quantization parameters
 # typedef struct llama_model_quantize_params {
 #     int32_t nthread;                                            // number of threads to use for quantizing, if <=0 will use std::thread::hardware_concurrency()
@@ -1241,6 +1264,7 @@ llama_model_imatrix_data_p = ctypes.POINTER(llama_model_imatrix_data)
 #     const enum ggml_type * target_exclude;
 #     ggml_abort_callback abort_callback;
 #     void * abort_callback_data;
+#     const struct llama_model_probe_data * dkl_probes;
 # } llama_model_quantize_params;
 class llama_model_quantize_params(ctypes.Structure):
     """Parameters for llama_model_quantize
@@ -1270,6 +1294,8 @@ class llama_model_quantize_params(ctypes.Structure):
         target_exclude: GGML types excluded from target selection.
         abort_callback: Return true to stop quantization.
         abort_callback_data: User data passed to abort_callback.
+        dkl_probes: Optional delta-KL measurements for target size or bits per weight.
+            End the array with a null name and keep it alive until quantization finishes.
     """
 
     if TYPE_CHECKING:
@@ -1297,6 +1323,7 @@ class llama_model_quantize_params(ctypes.Structure):
         target_exclude: ctypes.POINTER(ctypes.c_int) # type: ignore
         abort_callback: ggml_abort_callback
         abort_callback_data: ctypes.c_void_p
+        dkl_probes: llama_model_probe_data_p  # type: ignore
 
     _fields_ = [
         ("nthread", ctypes.c_int32),
@@ -1323,6 +1350,7 @@ class llama_model_quantize_params(ctypes.Structure):
         ("target_exclude", ctypes.POINTER(ctypes.c_int)),
         ("abort_callback", ggml_abort_callback),
         ("abort_callback_data", ctypes.c_void_p),
+        ("dkl_probes", llama_model_probe_data_p),
     ]
 
 
@@ -5878,6 +5906,23 @@ def llama_quant_tensor_allows_quantization(
     ...
 
 
+# LLAMA_API ggml_type llama_quant_get_fallback_type(const ggml_tensor * tensor, ggml_type type);
+@ctypes_function_llama_ext(
+    [
+        "llama_quant_get_fallback_type",
+        "?llama_quant_get_fallback_type@@YA?AW4ggml_type@@PEBUggml_tensor@@W41@@Z",
+        "__Z29llama_quant_get_fallback_typePK11ggml_tensor9ggml_type",
+        "_Z29llama_quant_get_fallback_typePK11ggml_tensor9ggml_type",
+    ],
+    [ggml_tensor_p, ctypes.c_int],
+    ctypes.c_int,
+    required=False,
+)
+def llama_quant_get_fallback_type(tensor: ggml_tensor_p, type: int, /) -> int:  # type: ignore
+    """Return the compatible GGML type used for this tensor during automatic quantization."""
+    ...
+
+
 # LLAMA_API void llama_quant_compute_types(
 #         quantize_state_impl * qs,
 #         llama_ftype ftype,
@@ -5959,6 +6004,23 @@ def llama_model_n_devices(
     """Return the number of device entries assigned to this model."""
     ...
 
+# LLAMA_API size_t llama_model_lazy_size(const struct llama_model * model);
+@ctypes_function_llama_ext(
+    [
+        "llama_model_lazy_size",
+        "?llama_model_lazy_size@@YA_KPEBUllama_model@@@Z",
+        "__Z21llama_model_lazy_sizePK11llama_model",
+        "_Z21llama_model_lazy_sizePK11llama_model",
+    ],
+    [llama_model_p_ctypes],
+    ctypes.c_size_t,
+    required=False,
+)
+def llama_model_lazy_size(model: llama_model_p, /) -> int:
+    """Return the size in bytes of host tensors read on demand from the mapped file."""
+    ...
+
+
 # LLAMA_API ggml_backend_dev_t llama_model_get_device(const struct llama_model * model, int i);
 @ctypes_function_llama_ext(
     [
@@ -5981,6 +6043,74 @@ def llama_model_get_device(
     index returns NULL (None); ownership of the device is not transferred.
     """
     ...
+
+# LLAMA_API size_t llama_get_memory_available();
+@ctypes_function_llama_ext(
+    [
+        "llama_get_memory_available",
+        "?llama_get_memory_available@@YA_KXZ",
+        "__Z26llama_get_memory_availablev",
+        "_Z26llama_get_memory_availablev",
+    ],
+    [],
+    ctypes.c_size_t,
+    required=False,
+)
+def llama_get_memory_available() -> int:
+    """Return host RAM available without swapping in bytes, or zero if unknown."""
+    ...
+
+
+# LLAMA_API uint32_t llama_model_moe_cache_borrow_n_tokens(const struct llama_model * model, ggml_backend_dev_t dev);
+@ctypes_function_llama_ext(
+    [
+        "llama_model_moe_cache_borrow_n_tokens",
+        "?llama_model_moe_cache_borrow_n_tokens@@YAIPEBUllama_model@@PEAUggml_backend_device@@@Z",
+        "__Z37llama_model_moe_cache_borrow_n_tokensPK11llama_modelP19ggml_backend_device",
+        "_Z37llama_model_moe_cache_borrow_n_tokensPK11llama_modelP19ggml_backend_device",
+    ],
+    [llama_model_p_ctypes, ctypes.c_void_p],
+    ctypes.c_uint32,
+    required=False,
+)
+def llama_model_moe_cache_borrow_n_tokens(model: llama_model_p, dev: ctypes.c_void_p, /) -> int:
+    """Return the microbatch token limit for borrowing this device's compute buffer, or zero."""
+    ...
+
+
+# LLAMA_API size_t llama_get_moe_cache_borrow_size(const struct llama_context * ctx, ggml_backend_dev_t dev);
+@ctypes_function_llama_ext(
+    [
+        "llama_get_moe_cache_borrow_size",
+        "?llama_get_moe_cache_borrow_size@@YA_KPEBUllama_context@@PEAUggml_backend_device@@@Z",
+        "__Z31llama_get_moe_cache_borrow_sizePK13llama_contextP19ggml_backend_device",
+        "_Z31llama_get_moe_cache_borrow_sizePK13llama_contextP19ggml_backend_device",
+    ],
+    [llama_context_p_ctypes, ctypes.c_void_p],
+    ctypes.c_size_t,
+    required=False,
+)
+def llama_get_moe_cache_borrow_size(ctx: llama_context_p, dev: ctypes.c_void_p, /) -> int:
+    """Return bytes of compute storage used for cached experts, or planned bytes with no_alloc."""
+    ...
+
+
+# LLAMA_API bool llama_get_compute_shareable(const struct llama_context * ctx);
+@ctypes_function_llama_ext(
+    [
+        "llama_get_compute_shareable",
+        "?llama_get_compute_shareable@@YA_NPEBUllama_context@@@Z",
+        "__Z27llama_get_compute_shareablePK13llama_context",
+        "_Z27llama_get_compute_shareablePK13llama_context",
+    ],
+    [llama_context_p_ctypes],
+    ctypes.c_bool,
+    required=False,
+)
+def llama_get_compute_shareable(ctx: llama_context_p, /) -> bool:
+    """Return whether this context can share compute buffers with a compatible paired context."""
+    ...
+
 
 # struct llama_test_moe_cache_borrow_info {
 #     int32_t  n_layers;

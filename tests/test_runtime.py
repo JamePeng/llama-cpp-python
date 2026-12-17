@@ -101,6 +101,7 @@ def test_native_context_parameter_layouts():
         )),
         ("include/llama.h", "llama_model_params"),
         ("include/llama.h", "llama_context_params"),
+        ("include/llama.h", "llama_model_probe_data"),
         ("include/llama.h", "llama_model_quantize_params"),
         ("src/llama-ext.h", "llama_test_moe_cache_borrow_info"),
         ("tools/mtmd/mtmd.h", "mtmd_context_params"),
@@ -118,7 +119,7 @@ def test_native_context_parameter_layouts():
         body = read_body(header, "struct", name)
         scalars = {"uint32_t": ctypes.c_uint32, "int32_t": ctypes.c_int32,
                    "int": ctypes.c_int, "int64_t": ctypes.c_int64, "float": ctypes.c_float, "bool": ctypes.c_bool,
-                   "size_t": ctypes.c_size_t, "llama_seq_id": ctypes.c_int32}
+                   "double": ctypes.c_double, "size_t": ctypes.c_size_t, "llama_seq_id": ctypes.c_int32}
         pointers = {"ggml_backend_sched_eval_callback", "ggml_abort_callback", "ggml_backend_buffer_t",
                     "mtmd_progress_callback", "ggml_backend_dev_t", "llama_progress_callback"}
         scalars['struct mtmd_helper_video_init_params'] = mtmd_cpp.mtmd_helper_video_init_params
@@ -264,6 +265,16 @@ def test_model_shards_survive_constructor_settings_roundtrip():
 
 
 def test_model_load_mode_and_context_queries():
+    from llama_cpp import _ggml
+
+    quant = llama_cpp.llama_model_quantize_default_params()
+    assert not quant.dkl_probes
+    tensor = _ggml.ggml_tensor()
+    types = _ggml.GGMLType
+    for width, expected in ((256, types.GGML_TYPE_Q4_K), (97, types.GGML_TYPE_F16)):
+        tensor.ne[0] = width
+        assert llama_cpp.llama_quant_get_fallback_type(ctypes.byref(tensor), types.GGML_TYPE_Q4_K) == expected
+
     mode = llama_cpp.llama_load_mode
     params = llama_cpp.llama_model_default_params()
     read_mode = ctypes.CFUNCTYPE(ctypes.c_int, llama_cpp.llama_model_params)(lambda p: p.load_mode)
@@ -279,6 +290,13 @@ def test_model_load_mode_and_context_queries():
         assert model.n_layer_swa() == model._model.n_layer_swa() == llama_cpp.llama_model_n_layer_swa(model.model)
         assert model.n_spans_max() == model._ctx.n_spans_max() == llama_cpp.llama_n_spans_max(model.ctx) > 0
         assert model.state_seq_compat_id() == model._ctx.state_seq_compat_id() == llama_cpp.llama_state_seq_compat_id(model.ctx)
+        # A vocabulary-only model has no lazy weights or cached experts.
+        dev = _ggml.ggml_backend_dev_by_type(_ggml.GGMLBackendDevType.GGML_BACKEND_DEVICE_TYPE_CPU)
+        assert dev and llama_cpp.llama_get_memory_available() >= 0
+        assert llama_cpp.llama_model_lazy_size(model.model) == 0
+        assert llama_cpp.llama_model_moe_cache_borrow_n_tokens(model.model, dev) == 0
+        assert llama_cpp.llama_get_moe_cache_borrow_size(model.ctx, dev) == 0
+        assert isinstance(llama_cpp.llama_get_compute_shareable(model.ctx), bool)
     with closing(llama_cpp.Llama(**dict(state, no_alloc=False, load_mode=mode.LLAMA_LOAD_MODE_MMAP))) as model:
         assert model.model_params.load_mode == mode.LLAMA_LOAD_MODE_MMAP
 
