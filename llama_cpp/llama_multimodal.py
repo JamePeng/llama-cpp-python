@@ -1286,13 +1286,24 @@ class MTMDAudioGenerator(MTMDBaseHandler):
         if llama._abort_event.is_set():
             raise InterruptedError("Speech synthesis aborted")
 
-    def _check_audio_result(self, llama: llama_core.Llama, result: int, stage: str) -> None:
+    def _check_audio_result(
+        self, llama: llama_core.Llama, result: int, stage: str, *,
+        inp: Optional[mtmd_cpp.mtmd_helper_gen_audio_inp] = None,
+    ) -> None:
         """Translate cancellation and native TTS status codes into Python exceptions."""
         self._check_audio_abort(llama)
         if stage == "set_input" and result == 2:
             raise ValueError("TTS input is invalid for this model (code 2); check model-specific input and delivery settings")
         if result != 0:
-            raise RuntimeError(f"TTS {stage} failed (code {result})")
+            message = f"TTS {stage} failed (code {result})"
+            # Qwen3-TTS uses the same status for language, speaker and setup errors.
+            if result == 1 and inp is not None:
+                message += ". Check the Qwen3-TTS native log."
+                if inp.lang:
+                    message += " Use a supported lowercase language code such as 'en' or 'zh'."
+                if inp.speaker_ref:
+                    message += " Check speaker_reference format and duration. Speaker encoding needs at least 5 mel frames."
+            raise RuntimeError(message)
 
     def _decode_audio(self, llama: llama_core.Llama, n_batch: int, sampler, max_frames: int) -> Literal["stop", "length"]:
         """Evaluate the speech prompt and generate frames until the model stops or the limit is reached."""
@@ -1645,7 +1656,8 @@ class MTMDAudioGenerator(MTMDBaseHandler):
                     out_type=(mtmd.mtmd_helper_gen_audio_outtype.MTMD_HELPER_GEN_AUDIO_OUTTYPE_WAV
                               if response_format == "wav" else mtmd.mtmd_helper_gen_audio_outtype.MTMD_HELPER_GEN_AUDIO_OUTTYPE_PCM),
                 )
-                self._check_audio_result(llama, mtmd.mtmd_helper_gen_audio_set_input(self._audio_ctx, ctypes.byref(inp)), "set_input")
+                status = mtmd.mtmd_helper_gen_audio_set_input(self._audio_ctx, ctypes.byref(inp))
+                self._check_audio_result(llama, status, "set_input", inp=inp if is_qwen else None)
                 finish_reason = self._decode_audio(llama, n_batch, sampler, frame_limit)
                 return self._get_audio_output(llama, response_format, finish_reason)
         finally:

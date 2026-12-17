@@ -1786,7 +1786,7 @@ def test_tts_model_specific_frame_limits(audio_pipeline, kind, frames, native_li
 
 
 @pytest.mark.parametrize("kind,stage", [
-    (1, "set_input"), (2, "set_input"), (7, "invalid_input"), (8, "step_prompt"), (3, "step_gen"),
+    (1, "set_input"), (1, "reference"), (2, "set_input"), (7, "invalid_input"), (8, "step_prompt"), (3, "step_gen"),
     (7, "get_output"), (1, "missing_hidden"), (3, "abort"), (8, "abort"), (7, "invalid_output"),
 ])
 def test_tts_failure_can_be_followed_by_success(audio_pipeline, monkeypatch, stage, kind):
@@ -1797,8 +1797,12 @@ def test_tts_failure_can_be_followed_by_success(audio_pipeline, monkeypatch, sta
     request = dict(llama=llama, text="hello", response_format=response_format)
     if kind == 2:
         request["voice"] = "alba"
+    elif stage == "reference":
+        request["speaker_reference"] = b"RIFF0000WAVE"
+    elif stage == "set_input":
+        request["language"] = "en"
     with monkeypatch.context() as patch:
-        state.fail = stage
+        state.fail = "set_input" if stage == "reference" else stage
         if stage == "abort":
             def abort(ctx, batch):
                 llama._abort_event.set()
@@ -1807,8 +1811,13 @@ def test_tts_failure_can_be_followed_by_success(audio_pipeline, monkeypatch, sta
         elif stage == "invalid_output":
             ctypes.memmove(output, struct.pack("4f", -1, -1, -1, -1), 16)
         with pytest.raises(InterruptedError if stage == "abort" else ValueError if stage == "invalid_input" else RuntimeError,
-                           match="invalid audio" if stage == "invalid_output" else None):
+                           match="invalid audio" if stage == "invalid_output" else None) as exc:
             generator.create_speech(**request)
+        if state.fail == "set_input":
+            message = str(exc.value)
+            assert "TTS set_input failed (code 1)" in message
+            assert ("language code" in message) == ("language" in request)
+            assert ("5 mel frames" in message) == ("speaker_reference" in request)
     backend.mtmd_helper_gen_audio_reset.assert_called_once()
     if kind in (1, 3):
         factory.return_value.close.assert_called_once()
