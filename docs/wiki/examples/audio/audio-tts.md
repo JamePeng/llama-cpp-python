@@ -47,8 +47,10 @@ Close the generator before closing that Llama, as in the nested contexts above.
 The generator does not own or close the Llama.
 
 `speaker_reference` accepts a path, HTTP(S) URL, data URI, or encoded WAV/MP3/FLAC
-bytes. Raw sample arrays are not accepted. `from_pretrained()` is inherited from
-`MTMDBaseHandler` and downloads the mmproj; load the backbone separately.
+bytes. Wrap bare base64 strings in a data URI. Encode `(numpy_array, sample_rate)`
+tuples as WAV before passing them.
+`from_pretrained()` is inherited from `MTMDBaseHandler` and downloads the mmproj.
+Load the backbone separately.
 
 ## Model options
 
@@ -382,9 +384,14 @@ audio = generator.create_speech(
 )
 ```
 
-For reference input, use an encoded audio file path, URL, data URI, or audio
-bytes. Bare base64 strings and `(numpy_array, sample_rate)` tuples are not
-accepted directly.
+If `create_speech()` raises `RuntimeError` with
+`TTS set_input failed (code 1)`, check the Qwen3-TTS native log. Several
+errors share this code. The message suggests checks for the inputs you supplied.
+
+| Input | What to check |
+| --- | --- |
+| `language` | Try a supported lowercase code such as `en` or `zh`. |
+| `speaker_reference` | Check that the clip decodes correctly and contains enough audio for at least 5 mel frames. Try a longer clip if needed. |
 
 ## Results and limits
 
@@ -419,8 +426,7 @@ model input; other failures raise `RuntimeError`, and cancellation takes
 precedence as `InterruptedError`. Failed requests release temporary resources
 so a later request can retry.
 
-The low-level bindings also include MiniMax-Music3 and Fish S2. Their
-model-specific generation/conditioning is not enabled by `create_speech` yet.
+For other audio pipelines, see the [MTMD bindings](../../modules/MTMDCppBindings.md#audio-generation).
 
 ## Implementation and validation
 

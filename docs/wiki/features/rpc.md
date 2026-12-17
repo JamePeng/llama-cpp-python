@@ -6,7 +6,7 @@ source_files:
   - llama_cpp/_rpc.py
   - llama_cpp/llama_multimodal.py
   - vendor/llama.cpp/ggml/src/ggml-rpc/ggml-rpc.cpp
-last_updated: 2026-11-23
+last_updated: 2026-12-18
 version_target: "latest"
 ---
 
@@ -17,9 +17,10 @@ compatible `ggml-rpc-server`. The GGUF file is read on the Python host; the
 RPC server supplies compute and device memory. Both the Python build and the
 server need RPC support from compatible llama.cpp revisions.
 
-The bundled llama.cpp uses RPC protocol 10.0.2. During the handshake, the
-client accepts a server with the same major version and a minor version less
-than or equal to its own. Patch versions may differ.
+The client now uses RPC protocol `12.0.0`. Upgrade older
+servers alongside the client. The handshake requires the same major version
+and a server minor version no higher than the client's. Patch versions may
+differ, so this client accepts `12.0.x` servers.
 
 ## Start the server
 

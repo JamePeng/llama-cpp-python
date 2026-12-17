@@ -2,7 +2,7 @@
 title: Llama Speculative Decoding
 module_name: llama_cpp.llama_speculative
 source_file: llama_cpp/llama_speculative.py
-last_updated: 2026-12-13
+last_updated: 2026-12-18
 version_target: "latest"
 ---
 
@@ -620,12 +620,26 @@ resolved draft RoPE type after context creation. Both host and device
 feature injection use `[text, text, text, 0]` for M-RoPE and IM-RoPE,
 and a single position otherwise.
 
-Target layer IDs come from the sidecar GGUF. Values from `0` through
-`target_model.n_layer()` are valid: the inclusive final value denotes the final
-head-input tap required by architectures such as Nemotron DFlash. Target rows
-are submitted in draft-`n_ubatch` chunks, preserving their original target batch
-indices across chunks. The draft graph fuses encoding and KV injection in one
-decode; the feature transfer path determines whether host copies are needed.
+### Target feature selection
+
+The draft GGUF selects the target layers. IDs range from `0` through
+`target_model.n_layer()` inclusive. The last ID selects the input to the
+output head, used by models such as Nemotron DFlash.
+
+The engine reads `dflash.target_feature_tap` automatically
+for both host and device transfer.
+
+| Draft metadata | Features captured from the target |
+| --- | --- |
+| `layer_input` or missing key | Layer inputs, preserving the behavior of older drafts. |
+| `attn_input` | Inputs to the attention block, as requested by some Qwen4 DFlash2 drafts. |
+
+An unknown value or a target that cannot provide the requested attention
+inputs raises `ValueError` during initialization. Use a compatible draft
+and target pair. Switching transfer paths cannot change the required inputs.
+
+The engine submits rows in draft `n_ubatch` chunks, preserving their target
+batch indices. The draft graph combines encoding and KV injection in one decode.
 
 ### Device feature transfer
 

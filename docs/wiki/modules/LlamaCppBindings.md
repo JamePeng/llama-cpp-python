@@ -2,7 +2,7 @@
 title: llama.cpp ctypes Bindings
 module_name: llama_cpp.llama_cpp
 source_file: llama_cpp/llama_cpp.py
-last_updated: 2026-12-13
+last_updated: 2026-12-18
 version_target: "latest"
 ---
 
@@ -20,10 +20,8 @@ Refer to the following files according to the level of API you need:
 
 - [`llama_cpp/llama_cpp.py`](../../../llama_cpp/llama_cpp.py) for the direct
   Python bindings corresponding to the `llama.cpp` C API.
-- [`llama_cpp/_ggml.py`](../../../llama_cpp/_ggml.py) for the direct Python
-  bindings and shared definitions corresponding to a selected ggml backend and
-  tensor subset. The full tensor-operator and GGUF editing APIs remain outside
-  this wrapper's scope.
+- [`llama_cpp/_ggml.py`](../../../llama_cpp/_ggml.py) for GGML allocators,
+  backends, schedulers and selected tensor operations.
 - [`llama_cpp/_internals.py`](../../../llama_cpp/_internals.py) for the managed
   internal Python wrappers built on top of those bindings.
 - [`llama_cpp/llama.py`](../../../llama_cpp/llama.py) for the high-level public
@@ -81,6 +79,40 @@ public `Llama` wrappers expose the same methods.
 
 See [model inspection](../core/Llama.md#model-inspection) for a working example.
 
+## Model quantization
+
+Start with `params = llama_model_quantize_default_params()` and set
+`params.ftype` to a `llama_ftype` value. See the
+[quantization example](../../../examples/low_level_api/quantize.py) for file handling.
+
+The ternary format PTQ1_0 has separate enum members for
+model files (`llama_ftype.LLAMA_FTYPE_MOSTLY_PTQ1_0`), GGML files
+(`GGMLFType.GGML_FTYPE_MOSTLY_PTQ1_0`) and tensors (`GGMLType.GGML_TYPE_PTQ1_0`).
+
+The native `llama_model_quantize_params` structure now ends with
+`dkl_probes`. Rebuild custom libraries against the matching vendor revision.
+A layout mismatch can corrupt memory even when retrieving defaults.
+
+Leave `dkl_probes` null for ordinary quantization. To guide type selection
+with measured delta-KL scores, supply an importance matrix (`imatrix`) and
+set either `target_bpw` (bits per weight) or `target_size` (bytes).
+For each tensor, measure a finite, positive score using the type returned by
+[`llama_quant_get_fallback_type(tensor, GGMLType.GGML_TYPE_Q2_K)`](#quantization-and-memory-queries).
+The quantizer ignores scores for other types and rejects duplicate name/type pairs.
+
+Given the configured `params` and measured `rows` of `(name_bytes, ggml_type, dkl)`,
+leave the last entry zero-initialized for the null name. Keep `probes` alive
+until `llama_model_quantize()` returns.
+
+```python
+from llama_cpp import llama_model_probe_data
+
+probes = (llama_model_probe_data * (len(rows) + 1))()
+for i, (name, tensor_type, score) in enumerate(rows):
+    probes[i] = llama_model_probe_data(name, tensor_type, score)
+params.dkl_probes = probes
+```
+
 ## GGML graph operations
 
 These optional functions in `llama_cpp._ggml` operate on native graphs.
@@ -91,11 +123,43 @@ Calling one on a build that lacks its symbol raises `RuntimeError`.
 | `ggml_flash_attn_ext_set_sinks(a, sinks)` | Supply one F32 sink per query head. Pass `None` to clear the sinks. |
 | `ggml_flash_attn_ext_set_bias(a, bias, bias_idxs)` | Supply an F32 bias table and I32 indices. Pass `None` for both to clear the bias. Supplying a table without indices triggers a native assertion in the bundled revision. |
 | `ggml_mul_mat_ext` / `ggml_mul_mat_id_ext` | Build dense or expert matrix products. Use `ggml_needs_scale(weight_type)` to check whether to supply a weight scale. |
+| `ggml_get_compute_type(ctx)`, `ggml_set_compute_type(ctx, type)` | Read or set the result type for subsequent `MUL_MAT` and `MUL_MAT_ID` operations. Choose F32 (default) or BF16. |
+| `ggml_set_type(tensor, type)` | Override one such result immediately after creating the operation, before allocation or use by another operation. Views are unsupported. |
+
+For BF16, check both the operation and its consumers with
+`ggml_backend_dev_supports_op(device, op)`. The new `compute_type` field
+changes the native `ggml_context` layout.
 
 Existing callers can still use `ggml_flash_attn_ext_add_indexed_bias` and
 `ggml_flash_attn_ext_has_indexed_bias`. GGML marks both deprecated. The
 suggested query replacement, `ggml_flash_attn_ext_bias_is_indexed`, is an
 internal inline helper with no exported symbol.
+
+### Allocators and schedulers
+
+The bindings cover the public functions in
+[`ggml-alloc.h`](../../../vendor/llama.cpp/ggml/include/ggml-alloc.h) and
+[`ggml-backend.h`](../../../vendor/llama.cpp/ggml/include/ggml-backend.h).
+Use a representative worst-case graph when planning buffers.
+
+| Task | Graph allocator | Backend scheduler |
+| --- | --- | --- |
+| Measure sizes in bytes | `ggml_gallocr_reserve_n_size` | `ggml_backend_sched_reserve_size` |
+| Reserve buffers | `ggml_gallocr_reserve` or `ggml_gallocr_reserve_n` | `ggml_backend_sched_reserve` |
+| Allocate the graph | `ggml_gallocr_alloc_graph` | `ggml_backend_sched_alloc_graph` |
+| Share a parent's buffers | `ggml_gallocr_new_child` | `ggml_backend_sched_new_child` |
+| Check before reusing a graph | `ggml_gallocr_can_reuse` | `ggml_backend_sched_can_reuse` |
+| Release each handle | `ggml_gallocr_free` | `ggml_backend_sched_free` |
+
+Run graphs that share buffers one at a time. Child schedulers require the
+same devices and buffer types. Call `ggml_backend_sched_synchronize` before
+switching after asynchronous work. If the reuse check fails, rebuild and
+allocate the graph again.
+
+Use `ggml_backend_sched_set_copy_callback` to intercept weight copies,
+`ggml_backend_meta_device` to group devices, and
+`ggml_backend_compare_graph_backend` to compare results. Keep Python
+callbacks and their user data alive while native code can call them.
 
 ## Sampler parameters
 
@@ -167,8 +231,7 @@ with `llama_batch_ext_set_pool_span`, set a span's role with
 context's span limit per microbatch. For packed questions, set each entry's
 scope with `llama_batch_ext_set_attn_scope`.
 See the [batch submission rules](LlamaBatch.md#submission-and-outputs)
-for range and context restrictions. Speculative feature transfer is
-now part of the public C API described below.
+for range and context restrictions.
 
 Each binding accepts a plain C symbol and platform-specific MSVC, Mach-O, and
 ELF C++ symbol names. These are alternative export names for one function,
@@ -197,8 +260,34 @@ stable architecture-ID enumeration. Decision-label indices are `uint32_t`;
 the model must remain open during the call. Returned strings are copied into
 Python bytes and require no native free.
 
-`llama_ftype_get_default_type(ftype)` returns a native `ggml_type` enum as a
-Python integer; its ctypes return type is `ctypes.c_int`.
+### Quantization and memory queries
+
+Pass arguments positionally. For per-device queries, use
+`dev = llama_model_get_device(model, i)` with
+`0 <= i < llama_model_n_devices(model)`. Keep the model open while using
+the borrowed handle.
+
+| Binding | How to read the result |
+| --- | --- |
+| `llama_quant_get_fallback_type(tensor, type)` | GGML type compatible with the tensor shape. Pass a tensor type such as the integer returned by `llama_ftype_get_default_type(ftype)`. |
+| `llama_get_memory_available()` | Host RAM available without swapping, in bytes. Zero means unknown. |
+| `llama_model_lazy_size(model)` | Bytes of host weights read on demand from the mapped file. |
+| `llama_model_moe_cache_borrow_n_tokens(model, dev)` | Largest microbatch in tokens that keeps experts in the device compute buffer. Zero means the device lends no buffer. |
+| `llama_get_moe_cache_borrow_size(ctx, dev)` | Bytes used for cached experts, or the planned size with `no_alloc=True`. |
+| `llama_get_compute_shareable(ctx)` | Whether a compatible paired context can share compute buffers. A true result alone does not confirm sharing is active. |
+| `llama_test_get_moe_cache_borrow_info(ctx, dev)` | Diagnostic snapshot with cached layer count (`n_layers`), microbatch limit (`n_tokens`) and fill count (`n_fill`). |
+
+### Sequence state and feature capture
+
+`llama_state_seq_compat_id(ctx)` and
+`LlamaContext.state_seq_compat_id()` expose the same 64-bit ID as
+[`Llama.state_seq_compat_id()`](../core/Llama.md#model-inspection).
+
+Call `llama_set_embeddings_layer_inp_attn(ctx, True)` before decoding to
+capture attention inputs for layers enabled with `llama_set_embeddings_layer_inp`.
+It returns `False` if unsupported. Pass `False` to restore layer inputs.
+The [DFlash engine](LlamaSpeculative.md#target-feature-selection) handles
+this choice automatically.
 
 ## Public speculative decoding API
 

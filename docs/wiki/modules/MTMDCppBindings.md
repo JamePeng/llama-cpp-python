@@ -2,7 +2,7 @@
 title: MTMD ctypes Bindings
 module_name: llama_cpp.mtmd_cpp
 source_file: llama_cpp/mtmd_cpp.py
-last_updated: 2026-12-13
+last_updated: 2026-12-18
 version_target: "latest"
 ---
 
@@ -157,10 +157,13 @@ VoxCPM2's `GEN_CODE` stage uses the flow/guidance fields and consumes backbone
 hidden rows plus input embeddings for audio rows.
 YuE2 is also supported by the high-level generator; see
 [song synthesis](../examples/audio/audio-tts.md#yue2).
-MiniMax-Music3 and Fish S2 enums are bound, but those pipelines are not yet
-enabled by `create_speech`.
 
-For Hibiki, `mtmd_gen_audio_get_info(ctx).type` reports `MTMD_GEN_AUDIO_TYPE_MOSHI`.
+Read `mtmd_gen_audio_get_info(ctx).type` to identify the pipeline.
+`mtmd_gen_audio_type.MTMD_GEN_AUDIO_TYPE_REVERB` (15)
+identifies Reverb. The bindings recognize Reverb, MiniMax-Music3 and Fish S2.
+These pipelines are outside the [models supported by `create_speech()`](../examples/audio/audio-tts.md).
+
+For Hibiki, the reported type is `MTMD_GEN_AUDIO_TYPE_MOSHI`.
 Read `mtmd_helper_get_capabilities(model, ctx).audio_duplex` to detect simultaneous
 audio input and output. This realtime pipeline uses the low-level audio API.
 Use matching native libraries: the duplex field changes the capability struct
