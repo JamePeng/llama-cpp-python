@@ -278,6 +278,7 @@ def test_model_load_mode_and_context_queries():
         assert state["no_alloc"] and state["load_mode"] == mode.LLAMA_LOAD_MODE_NONE
         assert model.n_layer_swa() == model._model.n_layer_swa() == llama_cpp.llama_model_n_layer_swa(model.model)
         assert model.n_spans_max() == model._ctx.n_spans_max() == llama_cpp.llama_n_spans_max(model.ctx) > 0
+        assert model.state_seq_compat_id() == model._ctx.state_seq_compat_id() == llama_cpp.llama_state_seq_compat_id(model.ctx)
     with closing(llama_cpp.Llama(**dict(state, no_alloc=False, load_mode=mode.LLAMA_LOAD_MODE_MMAP))) as model:
         assert model.model_params.load_mode == mode.LLAMA_LOAD_MODE_MMAP
 

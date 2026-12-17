@@ -4971,6 +4971,13 @@ prompt: The prompt to generate text from.
         """
         return self._ctx.n_ctx_seq()
 
+    def state_seq_compat_id(self) -> int:
+        """Return the sequence state layout and RoPE ID, independent of token history.
+
+        Check model weights and adapters separately before reusing a sequence.
+        """
+        return self._ctx.state_seq_compat_id()
+
     def n_spans_max(self) -> int:
         """Return the maximum number of pooling or decision spans per microbatch."""
         return self._ctx.n_spans_max()
