@@ -1289,6 +1289,7 @@ def test_dflash2_configures_unmasked_nextn_without_backend_sampling(
     engine.is_lilicorr = is_lilicorr
     engine.causal_attn = True
     engine.target_layer_ids = [2, 5]
+    engine.target_feature_tap = "layer_input"
     engine._enable_backend_sampling = Mock()
     engine.target_context = SimpleNamespace(set_embeddings_layer_inp=Mock())
     engine.draft_context = SimpleNamespace(set_embeddings_nextn=Mock(), set_causal_attn=Mock())
@@ -1351,21 +1352,31 @@ def test_dspark_probability_filter_requires_confidence_head():
     LlamaDFlashDecoding._validate_dspark_confidence_head(metadata, 0.0)
 
 
-@pytest.mark.parametrize("variant,selector_top_k,top_k,device", [
-    (0, 0, 0, False), (1, 2, 0, False), (3, 0, 2, False),
-    (3, 0, -1, False), (3, 0, 3, False),
-    (0, 0, 0, True), (1, 2, 0, True), (2, 0, 0, False),
-], ids=["dflash", "dflash2", "lilicorr", "negative-k", "oversized-k", "dflash-device", "dflash2-device", "auto-dspark"])
-def test_dflash_initialization_configures_variant_and_suppressed_tokens(monkeypatch, variant, selector_top_k, top_k, device):
+@pytest.mark.parametrize("variant,selector_top_k,top_k,device,tap,error", [
+    (0, 0, 0, False, None, None), (1, 2, 0, False, None, None),
+    (3, 0, 2, False, None, None), (2, 0, 0, False, None, None),
+    (3, 0, -1, False, None, "candidate lattice"), (3, 0, 3, False, None, "candidate lattice"),
+    (0, 0, 0, True, "layer_input", None),
+    (1, 2, 0, False, "attn_input", None), (1, 2, 0, True, "attn_input", None),
+    (1, 2, 0, False, "unknown", "target_feature_tap"),
+    (1, 2, 0, False, "attn_input", "does not expose"),
+    (1, 2, 0, True, "attn_input", "probe failed"),
+])
+def test_dflash_initialization_configures_variant_and_suppressed_tokens(
+    monkeypatch, variant, selector_top_k, top_k, device, tap, error
+):
     monkeypatch.delenv("LLAMA_DFLASH_DEV", raising=False)
     for name in ("llama_set_embeddings_layer_inp_dev", "llama_supports_embd_row", "llama_batch_ext_add_embd_row"):
         monkeypatch.setattr(llama_cpp_lib, name, Mock(__ctypes_symbol_name__=name))
+    metadata = {"dflash.block_size": "6", "lilicorr.candidate_topk": str(top_k)}
+    if tap is not None:
+        metadata["dflash.target_feature_tap"] = tap
     model = SimpleNamespace(
         dflash_variant=lambda: variant,
         dflash_selector_top_k=lambda: selector_top_k, rope_type=Mock(return_value=0),
         target_layer_ids=lambda: [1], n_embd=lambda: 6, n_vocab=lambda: 128,
         token_mask=lambda: 99, is_recurrent=lambda: False, is_hybrid=lambda: False,
-        metadata=lambda: {"dflash.block_size": "6", "lilicorr.candidate_topk": str(top_k)},
+        metadata=lambda: metadata,
         suppress_tokens=Mock(return_value=[127]),
         close=Mock(),
     )
@@ -1376,7 +1387,7 @@ def test_dflash_initialization_configures_variant_and_suppressed_tokens(monkeypa
         set_embeddings_nextn=Mock(), set_causal_attn=Mock(),
         supports_embd_row=Mock(return_value=device),
     )
-    extended = Mock(side_effect=lambda **kwargs: _FakeDFlashBatch())
+    extended = Mock(side_effect=lambda **kwargs: Mock(spec=["close"]))
 
     def init_context(**kwargs):
         """Simulate an older draft acquiring M-RoPE when linked to its target."""
@@ -1391,7 +1402,8 @@ def test_dflash_initialization_configures_variant_and_suppressed_tokens(monkeypa
     monkeypatch.setattr(LlamaDFlashDecoding, "_enable_backend_sampling", backend)
     monkeypatch.setattr(internals, "LlamaContext", create_context)
     monkeypatch.setattr(internals, "LlamaBatchExt", extended)
-    target = SimpleNamespace(ctx=None, set_embeddings_layer_inp=Mock(), set_embeddings_layer_inp_dev=Mock())
+    target = SimpleNamespace(ctx=None, set_embeddings_layer_inp=Mock(), set_embeddings_layer_inp_dev=Mock(),
+                             set_embeddings_layer_inp_attn=Mock(return_value=error != "does not expose"))
 
     def create():
         return LlamaDFlashDecoding(
@@ -1401,10 +1413,21 @@ def test_dflash_initialization_configures_variant_and_suppressed_tokens(monkeypa
             target_context=target, model_params=None, context_params=None, verbose=False,
         )
 
-    if top_k not in {0, 2}:
-        with pytest.raises(ValueError, match="candidate lattice"):
+    if error:
+        if error == "probe failed":
+            context.supports_embd_row.side_effect = RuntimeError(error)
+        with pytest.raises(RuntimeError if error == "probe failed" else ValueError, match=error):
             create()
-        create_context.assert_not_called()
+        if error == "probe failed":
+            target.set_embeddings_layer_inp_dev.assert_called_with(False)
+            target.set_embeddings_layer_inp.assert_called_with(1, False)
+            target.set_embeddings_layer_inp_attn.assert_called_with(False)
+        elif error == "does not expose":
+            target.set_embeddings_layer_inp_attn.assert_called_once_with(True)
+            target.set_embeddings_layer_inp.assert_not_called()
+        else:
+            create_context.assert_not_called()
+            target.set_embeddings_layer_inp_attn.assert_not_called()
         model.close.assert_called_once()
         return
 
@@ -1427,8 +1450,12 @@ def test_dflash_initialization_configures_variant_and_suppressed_tokens(monkeypa
         model.suppress_tokens.assert_called_once()
         assert engine._suppressed_tokens == (127,)
     context.set_embeddings_nextn.assert_called_once_with(True, masked=not bool(top_k or selector_top_k))
-    engine.noise_batch.close = engine.inject_batch.close = Mock()
     engine.close()
+    engine.close()
+    assert target.set_embeddings_layer_inp.call_args_list == [call(1, True), call(1, False)]
+    assert target.set_embeddings_layer_inp_attn.call_args_list == (
+        [call(True), call(False)] if tap == "attn_input" else []
+    )
     assert engine._use_dev_features is False
     assert target.set_embeddings_layer_inp_dev.call_args_list == (
         [] if top_k else [call(True), call(False)]
