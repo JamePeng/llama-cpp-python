@@ -2,7 +2,7 @@
 title: Llama Multimodal
 module_name: llama_cpp.llama_multimodal
 source_file: llama_cpp/llama_multimodal.py
-last_updated: 2026-12-13
+last_updated: 2026-12-18
 version_target: "latest"
 ---
 
@@ -50,7 +50,7 @@ cannot add a modality that the model does not implement.
 | --- | --- |
 | `mmproj_path` | Matching multimodal projector GGUF. |
 | `use_gpu`, `flash_attn` | Projector execution; `flash_attn=None/True/False` selects auto/on/off independently of backbone settings. |
-| `image_min_tokens`, `image_max_tokens` | Resolution/token limits for projectors that support them. |
+| `image_min_tokens`, `image_max_tokens` | [Per-image visual token limits](#image-resolution-and-visual-tokens) for supported projectors. Both default to `-1`. |
 | `batch_max_tokens` | MTMD batch token budget. |
 | `video_fps_target` | Requested frame rate; a model's recommended rate can take precedence. |
 | `video_timestamp_interval_ms` | Timestamp interval; nonpositive disables interval timestamps. Model-specific video layouts may still emit their own timestamps. |
@@ -88,6 +88,46 @@ Passing the same WebP bytes directly to MTMD requires a video decoder.
 Convert unsupported formats such as PSD or HDR to PNG or JPEG before direct
 input. Changing the MIME type or file extension alone leaves the encoded
 bytes unchanged.
+
+### Image resolution and visual tokens
+
+Leave `image_max_tokens=-1` for ordinary image chat. MTMD uses the
+[projector defaults](../../../vendor/llama.cpp/tools/mtmd/mtmd-model.cpp)
+and any applicable GGUF limits. A smaller model limit can reduce the budget.
+Increasing `n_ctx` alone leaves image resolution unchanged.
+
+| Model or vision projector | Default maximum visual tokens per still image |
+| --- | ---: |
+| Qwen2-VL, Qwen2.5-VL, Qwen3-VL and Qwen3.5 with a Qwen3-VL projector | 2,116 |
+| GLM-4V | 2,116 |
+| Kimi-VL | 1,024 |
+| Gemma 4 (standard and unified vision projectors) | 280 |
+
+Qwen-VL [resizes the image](../../../vendor/llama.cpp/tools/mtmd/mtmd-image.cpp)
+to fit the pixel budget, preserving the aspect ratio as closely as the patch
+grid allows. Large images shrink. Small images may grow to meet
+`image_min_tokens`. The maximum applies to the whole grid, so a wide image
+can use more than 46 columns and fewer than 46 rows.
+
+For example, Qwen3.5-0.8B merges 2 × 2 patches of 16 × 16 pixels into one
+visual token. Its default budget covers up to `2,116 × 32 × 32` pixels.
+These measurements exclude text and image boundary tokens.
+
+| Original image | Default size and tokens | With `image_max_tokens=4096` |
+| --- | --- | --- |
+| 1920 × 1080 | 1920 × 1088 (2,040) | 1920 × 1088 (2,040) |
+| 2048 × 2048 | 1472 × 1472 (2,116) | 2048 × 2048 (4,096) |
+| 3840 × 2160 | 1952 × 1088 (2,074) | 2720 × 1536 (4,080) |
+
+**OCR and high-resolution images.** If small text becomes unreadable after
+resizing, try `image_max_tokens=4096` in the [chat handler constructor](#image-chat)
+on a projector that supports it. For a dense page or screenshot, crop the
+relevant region first. Tiled models such as [MiniCPM-OCR](#genericmtmdchathandler)
+use their own slicing rules.
+
+Higher limits can increase memory use and encoding time. For multiple images
+or limited memory, try a lower cap such as `1024` on Qwen-VL and leave room
+in the context for all images, the prompt and the reply.
 
 ### Tokenize and encode
 
@@ -214,7 +254,7 @@ from llama_cpp.llama_multimodal import GenericMTMDChatHandler
 handler = GenericMTMDChatHandler(
     chat_format=None,
     mmproj_path="/path/to/model/mmproj.gguf",
-    image_max_tokens=512,
+    image_max_tokens=-1,  # Use the projector default. Try 4096 for detailed Qwen-VL images.
 )
 llm = Llama(
     model_path="/path/to/model/backbone.gguf",
