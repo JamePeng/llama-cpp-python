@@ -1553,6 +1553,13 @@ image metadata and RGB decoding. The default chat handler still uses Pillow
 to convert images to JPEG. For [direct MTMD input](docs/wiki/modules/LlamaMultimodal.md#image-inputs),
 use JPEG, PNG, GIF, BMP, TGA or binary PPM/PGM. Raw WebP requires a video decoder.
 
+**Image resolution.** `image_max_tokens=-1` uses the projector default.
+Qwen-VL models typically cap each image at 2,116 visual tokens and downscale
+larger images. For OCR or fine detail, try
+`chat_handler_kwargs={"image_max_tokens": 4096}` on supported models.
+Higher limits can increase memory use and encoding time. See the
+[Wiki for model limits and resizing examples](docs/wiki/modules/LlamaMultimodal.md#image-resolution-and-visual-tokens).
+
 For Qwen3.5 image chat with speculative decoding, see
 [MTP image chat](#qwen35-image-chat-with-mtp) for a runnable GPU example and an
 ordinary-decoding comparison.
