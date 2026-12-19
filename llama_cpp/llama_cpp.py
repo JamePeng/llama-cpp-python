@@ -1922,6 +1922,13 @@ def llama_model_n_embd_out(model: llama_model_p, /) -> int:
     ...
 
 
+# LLAMA_API int32_t llama_model_n_embd_nextn(const struct llama_model * model);
+@ctypes_function("llama_model_n_embd_nextn", [llama_model_p_ctypes], ctypes.c_int32)
+def llama_model_n_embd_nextn(model: llama_model_p, /) -> int:
+    """Return the number of floats in each NextN/MTP hidden state row."""
+    ...
+
+
 # LLAMA_API int32_t llama_model_n_layer    (const struct llama_model * model);
 @ctypes_function("llama_model_n_layer", [llama_model_p_ctypes], ctypes.c_int32)
 def llama_model_n_layer(model: llama_model_p, /) -> int:
@@ -3372,7 +3379,7 @@ def llama_batch_ext_set_embd_token(batch: llama_batch_ext_p, idx: int, embd: lla
 def llama_batch_ext_set_embd_state(batch: llama_batch_ext_p, idx: int, embd: llama_embd, /) -> bool:
     """Set hidden state; return False for unsupported contexts or invalid input.
 
-    Currently MTP contexts accept states with the model's output embedding width.
+    MTP contexts expect llama_model_n_embd_nextn() floats per state.
     """
     ...
 
@@ -3734,7 +3741,7 @@ def llama_get_embeddings_nextn(
     """Return the contiguous NextN embedding output from the last evaluation.
 
     Enable it with llama_set_embeddings_nextn() before evaluation. Rows have
-    llama_model_n_embd_out() floats. The context owns the buffer; copy values
+    llama_model_n_embd_nextn() floats. The context owns the buffer; copy values
     before another evaluation or before freeing the context.
     """
     ...
@@ -3755,7 +3762,7 @@ def llama_get_embeddings_nextn_ith(
 
     With masked output, i follows llama_get_embeddings_ith() indexing.
     With unmasked output, i is a nonnegative input-token row index.
-    Read llama_model_n_embd_out() floats and copy them before reevaluation.
+    Read llama_model_n_embd_nextn() floats and copy them before reevaluation.
     """
     ...
 
@@ -3854,7 +3861,7 @@ def llama_get_ctx_other(
 
 
 # // Write the unmasked h_nextn rows (see llama_set_embeddings_nextn) of each decode to a device buffer
-# // [n_embd_out, n_batch + n_seq_max] instead of host memory: row r < n_batch is the token at batch index r of the last decode,
+# // [n_embd_nextn, n_batch + n_seq_max] instead of host memory: row r < n_batch is the token at batch index r of the last decode,
 # // row n_batch + s is free for the caller, e.g. for seq s (see llama_set_embeddings_nextn_rows()).
 # // Returns false if the buffer cannot be used, the rows are then extracted to host memory.
 # LLAMA_API bool llama_set_embeddings_nextn_dev(struct llama_context * ctx, bool value);
@@ -3876,7 +3883,7 @@ def llama_set_embeddings_nextn_dev(ctx: llama_context_p, value: bool) -> bool:
     ctypes.c_bool,
 )
 def llama_get_embeddings_nextn_rows(ctx: llama_context_p, row0: int, n_rows: int, out: ctypes.POINTER(ctypes.c_float)) -> bool:
-    """Copy original-batch NextN device rows to caller-owned float32 storage."""
+    """Copy n_rows * llama_model_n_embd_nextn() floats to caller-owned storage."""
     ...
 
 
@@ -3887,7 +3894,7 @@ def llama_get_embeddings_nextn_rows(ctx: llama_context_p, row0: int, n_rows: int
     ctypes.c_bool,
 )
 def llama_set_embeddings_nextn_rows(ctx: llama_context_p, row0: int, n_rows: int, data: ctypes.POINTER(ctypes.c_float)) -> bool:
-    """Upload float32 state rows, including the reserved per-sequence pending row."""
+    """Upload n_rows * llama_model_n_embd_nextn() floats, including pending rows."""
     ...
 
 
@@ -5703,6 +5710,23 @@ def llama_arch_supports_mixed_batch(arch: int) -> bool:
 )
 def llama_arch_supports_save(arch: int) -> bool:
     """Whether the native implementation supports saving this architecture."""
+    ...
+
+
+# LLAMA_API bool llama_uses_kv_rows(const struct llama_context * ctx);
+@ctypes_function_llama_ext(
+    [
+        "llama_uses_kv_rows",
+        "?llama_uses_kv_rows@@YA_NPEBUllama_context@@@Z",
+        "__Z18llama_uses_kv_rowsPK13llama_context",
+        "_Z18llama_uses_kv_rowsPK13llama_context",
+    ],
+    [llama_context_p_ctypes],
+    ctypes.c_bool,
+    required=False,
+)
+def llama_uses_kv_rows(ctx: llama_context_p, /) -> bool:
+    """Return whether the context uses the fused KV rows path."""
     ...
 
 

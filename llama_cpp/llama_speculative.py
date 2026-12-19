@@ -1538,6 +1538,13 @@ class LlamaMTPDecoding(_LlamaModelDraftEngine):
             self.draft_model = target_model
 
         try:
+            # Hyper-connection models can carry wider MTP states than output embeddings.
+            self.n_embd = self.draft_model.n_embd_nextn()
+            target_width = self.target_model.n_embd_nextn()
+            if self.n_embd != target_width:
+                raise ValueError(
+                    f"MTP draft and target NextN state widths differ: {self.n_embd} != {target_width}"
+                )
             self._suppressed_tokens = tuple(self.draft_model.suppress_tokens())
             draft_ctx_params = self._build_draft_context_params(
                 context_params, target_context
@@ -1559,13 +1566,6 @@ class LlamaMTPDecoding(_LlamaModelDraftEngine):
                 params=draft_ctx_params,
                 verbose=verbose,
             )
-            self.n_embd = self.draft_model.n_embd_out()
-            target_n_embd_out = self.target_model.n_embd_out()
-            if self.n_embd != target_n_embd_out:
-                raise ValueError(
-                    "MTP draft output width does not match target NextN output width: "
-                    f"{self.n_embd} != {target_n_embd_out}"
-                )
             self.n_vocab = self.draft_model.n_vocab()
             self.n_mtp_layers = max(1, self.draft_model.n_layer_nextn())
             other_addr = ctypes.cast(
@@ -2052,7 +2052,7 @@ class LlamaMTPDecoding(_LlamaModelDraftEngine):
         if n_rows == 0:
             return
         if target_h.shape != (n_rows, self.n_embd):
-            raise ValueError("MTP target hidden rows do not match positions or output width")
+            raise ValueError("MTP target hidden rows do not match positions or NextN state width")
         if (embeddings is None and len(tokens) != n_rows) or (
             embeddings is not None and len(embeddings) != n_rows
         ):

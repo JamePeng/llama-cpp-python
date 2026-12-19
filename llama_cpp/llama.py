@@ -4971,6 +4971,10 @@ prompt: The prompt to generate text from.
         """
         return self._ctx.n_ctx_seq()
 
+    def uses_kv_rows(self) -> bool:
+        """Return whether this context uses the fused KV rows path."""
+        return self._ctx.uses_kv_rows()
+
     def state_seq_compat_id(self) -> int:
         """Return the sequence state layout and RoPE ID, independent of token history.
 
@@ -4997,6 +5001,10 @@ prompt: The prompt to generate text from.
     def n_embd_out(self) -> int:
         """Return the output embedding size."""
         return self._model.n_embd_out()
+
+    def n_embd_nextn(self) -> int:
+        """Return the NextN/MTP hidden state width, which can exceed n_embd_out()."""
+        return self._model.n_embd_nextn()
 
     def n_layer(self) -> int:
         """Return the number of model layers excluding NextN prediction layers."""

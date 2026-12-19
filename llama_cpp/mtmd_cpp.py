@@ -88,6 +88,7 @@ class mtmd_video_template(enum.IntEnum):
     MTMD_VIDEO_TEMPLATE_LFM3 = 1
     MTMD_VIDEO_TEMPLATE_LFM3_OMNI = 2
     MTMD_VIDEO_TEMPLATE_QWEN3VL = 3
+    MTMD_VIDEO_TEMPLATE_MUSE_GLIMMER = 4  # First-frame timestamp per pair, one wrapper per video.
 
 # // Internal position indexing for decoder models (tools/mtmd/mtmd.cpp).
 # enum mtmd_pos_type {

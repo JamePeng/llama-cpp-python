@@ -169,6 +169,10 @@ class LlamaModel:
     def n_embd_out(self) -> int:
         return llama_cpp.llama_model_n_embd_out(self.model)
 
+    def n_embd_nextn(self) -> int:
+        """Return the width of a NextN hidden state row."""
+        return llama_cpp.llama_model_n_embd_nextn(self.model)
+
     def n_layer(self) -> int:
         return llama_cpp.llama_model_n_layer(self.model)
 
@@ -980,6 +984,11 @@ class LlamaContext:
         self._assert_ctx()
         return llama_cpp.llama_state_save_file(self.ctx, path_session, tokens, n_token_count)
 
+    def uses_kv_rows(self) -> bool:
+        """Query the active KV rows path after context creation."""
+        self._assert_ctx()
+        return llama_cpp.llama_uses_kv_rows(self.ctx)
+
     def state_seq_compat_id(self) -> int:
         """Return the native compatibility ID for sequence layout and RoPE settings."""
         self._assert_ctx()
@@ -1498,13 +1507,17 @@ class LlamaContext:
             source._assert_ctx()
         return llama_cpp.llama_set_ctx_state_src(self.ctx, None if source is None else source.ctx)
 
+    def _check_nextn_rows(self, row0: int, n_rows: int) -> None:
+        """Bound transfers to batch rows plus one pending row per sequence."""
+        if row0 < 0 or n_rows < 0 or row0 + n_rows > self.n_batch() + self.n_seq_max():
+            raise ValueError("NextN row range exceeds the device buffer")
+
     def get_embeddings_nextn_rows(self, row0: int, n_rows: int) -> npt.NDArray[np.float32]:
         """Copy original-batch device rows into an owned float32 matrix."""
         self._assert_ctx()
         row0, n_rows = operator.index(row0), operator.index(n_rows)
-        if row0 < 0 or n_rows < 0:
-            raise ValueError("NextN row offset and count must be nonnegative")
-        rows = np.empty((n_rows, self.model.n_embd_out()), dtype=np.float32)
+        self._check_nextn_rows(row0, n_rows)
+        rows = np.empty((n_rows, self.model.n_embd_nextn()), dtype=np.float32)
         if not llama_cpp.llama_get_embeddings_nextn_rows(
             self.ctx, row0, n_rows, rows.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
         ):
@@ -1516,8 +1529,9 @@ class LlamaContext:
         self._assert_ctx()
         row0 = operator.index(row0)
         data = np.ascontiguousarray(rows, dtype=np.float32)
-        if row0 < 0 or data.ndim != 2 or data.shape[1] != self.model.n_embd_out():
-            raise ValueError("NextN rows require a nonnegative offset and matching output width")
+        if data.ndim != 2 or data.shape[1] != self.model.n_embd_nextn():
+            raise ValueError("NextN rows must have shape (n_rows, n_embd_nextn)")
+        self._check_nextn_rows(row0, len(data))
         if not llama_cpp.llama_set_embeddings_nextn_rows(
             self.ctx, row0, len(data), data.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
         ):
@@ -1526,7 +1540,7 @@ class LlamaContext:
     def get_embeddings_nextn(self):
         """Synchronize and return the complete auxiliary NextN output buffer.
 
-        The pointer is context-owned and contains rows of ``n_embd_out`` floats.
+        The pointer is context-owned and contains rows of ``n_embd_nextn`` floats.
         In masked mode rows follow enabled output rows; in unmasked mode they
         follow every raw batch token. The buffer may be invalidated by the next
         encode/decode call. ``set_embeddings_nextn()`` must have enabled it.
