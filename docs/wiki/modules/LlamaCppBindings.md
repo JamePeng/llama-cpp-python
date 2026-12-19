@@ -2,7 +2,7 @@
 title: llama.cpp ctypes Bindings
 module_name: llama_cpp.llama_cpp
 source_file: llama_cpp/llama_cpp.py
-last_updated: 2026-12-18
+last_updated: 2026-12-19
 version_target: "latest"
 ---
 
@@ -76,6 +76,7 @@ public `Llama` wrappers expose the same methods.
 | `llama_model_n_layer(model)` | `n_layer()` | Total layer count. |
 | `llama_model_n_layer_swa(model)` | `n_layer_swa()` | Number of layers using sliding-window attention. |
 | `llama_model_n_swa(model)` | `n_swa()` | Sliding-window size in tokens. |
+| `llama_model_n_embd_nextn(model)` | `n_embd_nextn()` | Floats per NextN/MTP state row. |
 
 See [model inspection](../core/Llama.md#model-inspection) for a working example.
 
@@ -283,6 +284,9 @@ the borrowed handle.
 `LlamaContext.state_seq_compat_id()` expose the same 64-bit ID as
 [`Llama.state_seq_compat_id()`](../core/Llama.md#model-inspection).
 
+`llama_uses_kv_rows(ctx)` reports whether fused KV rows are active.
+Both `LlamaContext` and `Llama` expose `uses_kv_rows()`.
+
 Call `llama_set_embeddings_layer_inp_attn(ctx, True)` before decoding to
 capture attention inputs for layers enabled with `llama_set_embeddings_layer_inp`.
 It returns `False` if unsupported. Pass `False` to restore layer inputs.
@@ -315,7 +319,9 @@ The following bindings support DFlash-family feature transfer:
 | `llama_supports_embd_row(ctx)` | Report whether the draft context's backends can read the feature buffer of its `ctx_other`. Enable capture on the peer before querying. |
 | `llama_batch_ext_add_embd_row(batch, seq_id, row)` | Append a borrowed device feature row. Returns its batch index or a negative add error code; positions must be set separately. |
 
-NextN/MTP state transfer uses these additional bindings:
+For NextN/MTP transfers, allocate `n_rows * llama_model_n_embd_nextn(model)`
+float32 values. Device rows start at zero and include one pending row per
+sequence after the `llama_n_batch(ctx)` batch rows.
 
 | Binding | Purpose |
 |---|---|

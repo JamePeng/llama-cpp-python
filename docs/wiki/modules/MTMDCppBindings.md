@@ -2,7 +2,7 @@
 title: MTMD ctypes Bindings
 module_name: llama_cpp.mtmd_cpp
 source_file: llama_cpp/mtmd_cpp.py
-last_updated: 2026-12-18
+last_updated: 2026-12-19
 version_target: "latest"
 ---
 
@@ -99,6 +99,10 @@ Pass `options` to `mtmd_helper_bitmap_init_from_file` or
 `mtmd_helper_init_opt=options` when constructing `MTMDBaseHandler`.
 All three flags default to `False`. The sinc filter applies to standalone
 audio. Video decoders supply their own soundtrack samples at the requested rate.
+
+Read `mtmd_get_video_config(ctx, width, height, n_frames, fps).tmpl` as an
+`mtmd_video_template` value. For `MTMD_VIDEO_TEMPLATE_MUSE_GLIMMER`, MTMD
+wraps the whole video once and timestamps each frame pair using its first frame.
 
 Video options accept a `mtmd_helper_video_decoder` callback table. See the
 [custom decoder contract and runnable example](LlamaMultimodal.md#custom-video-decoders).

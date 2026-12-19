@@ -3,7 +3,7 @@ title: Llama Class
 module_name: llama_cpp.llama
 source_file: llama_cpp/llama.py
 class_name: Llama
-last_updated: 2026-12-18
+last_updated: 2026-12-19
 version_target: "latest"
 ---
 
@@ -345,10 +345,12 @@ resolved when this instance was created.
 | `n_ctx_seq()` | Context | Capacity in tokens for one sequence. Use this to budget a prompt and its reply. Added in 0.4.6. |
 | `n_spans_max()` | Context | Maximum distinct [pooling or decision spans](../modules/LlamaBatch.md#submission-and-outputs) per physical microbatch. |
 | `state_seq_compat_id()` | Context | 64-bit ID for the sequence state layout and RoPE settings, independent of token history. |
+| `uses_kv_rows()` | Context | Whether the native context is using the fused KV rows path. |
 | `n_ctx_train()` | Model | Training context length in tokens. It can differ from the runtime capacity. |
 | `n_embd()` | Model | Hidden dimension of the model. |
 | `n_embd_inp()` | Model | Input embedding width, including any extra input features. |
 | `n_embd_out()` | Model | Output embedding width, which can differ from the hidden dimension. |
+| `n_embd_nextn()` | Model | Width of one [NextN/MTP hidden state](../modules/LlamaSpeculative.md#lower-level-embedding-processing) in floats. |
 | `n_layer()` | Model | Number of layers excluding NextN prediction layers. |
 | `n_layer_nextn()` | Model | Number of NextN prediction layers declared in the GGUF. |
 | `n_layer_swa()` | Model | Number of layers using sliding-window attention (SWA). |

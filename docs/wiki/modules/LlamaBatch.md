@@ -2,7 +2,7 @@
 title: Llama Batch
 module_name: llama_cpp._internals
 source_file: llama_cpp/_internals.py
-last_updated: 2026-12-13
+last_updated: 2026-12-19
 version_target: "latest"
 ---
 
@@ -149,8 +149,8 @@ width and whether states are supported; a rejected state raises `RuntimeError`
 and clears the partial native batch so the logical inputs can be retried.
 Bulk states are copied once and shared by read-only row views.
 
-For MTP, each host state has the model's output embedding width
-(`n_embd_out`). LiliCorr uses its input embedding width (`n_embd_inp`).
+For MTP, each host state contains `n_embd_nextn()` floats.
+LiliCorr uses its input embedding width (`n_embd_inp`).
 Inkling 2 DSpark uses `n_embd` when its RNN Markov head is enabled
 (`dspark_f_rnn`), with the recurrent features on the anchor entry.
 
