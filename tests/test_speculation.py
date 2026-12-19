@@ -1133,7 +1133,7 @@ def test_mtp_probability_cutoff_uses_suppressed_distribution_and_restores(p_min,
 @pytest.mark.parametrize("fail", [False, True], ids=["ready", "late-failure"])
 def test_mtp_initialization_reads_suppression_from_draft_model(monkeypatch, external, shared, fail):
     def model(tokens):
-        return SimpleNamespace(suppress_tokens=Mock(return_value=tokens), n_embd_out=lambda: 2,
+        return SimpleNamespace(suppress_tokens=Mock(return_value=tokens), n_embd_out=lambda: 2, n_embd_nextn=lambda: 8,
                                n_vocab=lambda: 32, n_layer_nextn=lambda: 1,
                                is_recurrent=lambda: False, is_hybrid=lambda: False, close=Mock())
 
@@ -1159,6 +1159,7 @@ def test_mtp_initialization_reads_suppression_from_draft_model(monkeypatch, exte
             model_params=None, context_params=params, verbose=False,
         )) as engine:
             assert engine._suppressed_tokens == ((31,) if external else (30,))
+            assert engine.pending_h.shape == (8,) and engine.verify_h.shape == (0, 8)
     draft_params = make_context.call_args.kwargs["params"]
     assert draft_params.n_ubatch == 128
     assert draft_params.n_rs_seq == 0
@@ -1170,6 +1171,22 @@ def test_mtp_initialization_reads_suppression_from_draft_model(monkeypatch, exte
     assert sidecar.close.call_count == int(external)
     context.close.assert_called_once_with()
     target_context.set_embeddings_nextn.assert_called_once_with(True, masked=shared)
+
+
+def test_mtp_rejects_incompatible_nextn_width_before_context_creation(monkeypatch):
+    target, draft = Mock(), Mock()
+    target.n_embd_out.return_value = draft.n_embd_out.return_value = 2
+    target.n_embd_nextn.return_value, draft.n_embd_nextn.return_value = 8, 2
+    monkeypatch.setattr(LlamaMTPDecoding, "_load_draft_model", Mock(return_value=draft))
+    monkeypatch.setattr(internals, "LlamaContext", Mock())
+    with pytest.raises(ValueError, match="NextN state widths differ"):
+        LlamaMTPDecoding(
+            SpecConfig(spec_type=SpeculativeType.DRAFT_MTP, draft_model_path="mtp.gguf"),
+            target_model=target, target_context=Mock(), model_params=None, context_params=None,
+        )
+    internals.LlamaContext.assert_not_called()
+    draft.close.assert_called_once_with()
+    target.close.assert_not_called()
 
 
 @pytest.mark.parametrize("p_min,expected", [(0.7, []), (0.6, [2])])
