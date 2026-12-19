@@ -81,6 +81,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
       sections. This fixes position dimension errors during both host and
       device feature transfer.
 
+- CJK detokenization performance
+
+    Python now passes single tokens by reference and uses a 128-byte buffer
+    for short outputs. This reduced single-token detokenization latency by
+    **28.8–30.4%** in the CJK benchmark.
+
+    | Language | Single token (µs) | Reduction | Full sentence (µs) | Reduction |
+    | --- | ---: | ---: | ---: | ---: |
+    | Chinese | 1.886 → 1.312 | **30.4%** | 3.876 → 3.630 | 6.3% |
+    | Japanese | 1.845 → 1.304 | **29.3%** | 4.119 → 3.899 | 5.3% |
+    | Korean | 1.759 → 1.253 | **28.8%** | 5.349 → 4.991 | 6.7% |
+
+    Values show median time per call before and after the change
+    (`7c8b364` → `beb383d`) over 16 alternating rounds on one i7-12700KF
+    core with Python 3.14.7, the same `aa16847` DLL and the Llama SPM vocabulary.
+    All 701 samples produced identical bytes without retries. Results varied
+    at 1,024 and 4,096 tokens.
+
 - Model loading and inspection
 
     - `no_alloc=True` selects `LLAMA_LOAD_MODE_NONE` to avoid a native
