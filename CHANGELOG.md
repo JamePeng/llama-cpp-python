@@ -5,7 +5,142 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.11] Muse Glimmer 1.5 and Wuffs in MTMD, Qwen4 Speculative Decoding Fixes, and Native API Alignment
+
+- MTMD image, video and audio processing
+
+    - **Muse Glimmer 1.5 vision and video.** Native MTMD now supports
+      images and videos with a matching Glimmer 1.5 projector. Python exposes
+      `MTMD_VIDEO_TEMPLATE_MUSE_GLIMMER` (4). MTMD wraps the video once
+      and timestamps each frame pair using its first frame.
+    - MTMD now uses [Wuffs](https://github.com/ggml-org/llama.cpp/commit/442cadfdc8172caac4c84efef515c4bccd912d40)
+      in place of `stb_image` for image metadata and RGB decoding. Direct input
+      supports JPEG, PNG, GIF, BMP, TGA and binary PPM/PGM. Convert PSD or HDR
+      to PNG or JPEG first. Default chat still uses Pillow, and direct WebP
+      input uses the video decoder for one frame.
+      [Image input paths](docs/wiki/modules/LlamaMultimodal.md#image-inputs)
+    - On Windows, MTMD now writes video buffers to FFmpeg in 16 MiB chunks.
+      This fixes a single-write failure for videos of 4 GiB or larger.
+      Python chat still loads the full video into memory.
+    - Pass `video_no_pixel_aspect=True` to use stored frame dimensions or
+      `audio_resample_sinc=True` for windowed sinc resampling in `tokenize()`
+      and `tokenize_parts()`. These overrides apply to one request. The chat
+      cache distinguishes both settings.
+    - Chat and `tokenize()` now report mismatched media marker and bitmap
+      counts before native tokenization. In `tokenize_parts()`, markers in
+      text remain literal. Preprocessing errors now suggest checking for
+      short audio or invalid frames. Projector load errors point to the
+      native log for settings such as image tile limits.
+    - Python now matches the native video metadata and media initialization
+      layouts introduced in llama.cpp `e43fe3ba5`. This prevents writes past
+      Python buffers. If you build native libraries locally, rebuild them
+      from the matching vendor revision.
+    - When Qwen3-TTS rejects input with code 1, `create_speech()` now
+      suggests checks based on the arguments you supplied. Use a lowercase
+      language code such as `en` or `zh`. For `speaker_reference`, check the
+      audio format and duration. The speaker encoder needs at least 5 mel frames.
+    - The low-level MTMD bindings now identify Reverb audio pipelines as
+      `MTMD_GEN_AUDIO_TYPE_REVERB` (15). High-level `create_speech()` support
+      for Reverb is still pending.
+
+- SystemOne decision models
+
+    - `Llama.create_decision()` supports text and JSON questions with NVIDIA
+      Nemotron 3.5 Decision 8B through the `nvidia-nemotron-decision` adapter.
+      [Input and batch requirements](examples/decision_examples/README.md#nemotron-decision)
+    - LFM3-D1 and LFM3-D1-Omni use stored frame dimensions and skip video
+      soundtracks. Omni also uses sinc resampling for separate audio inputs,
+      including spoken instructions. Other decision models keep their defaults.
+
+- Pooling and decision span limits
+
+    - Query `Llama.n_spans_max()`, `LlamaContext.n_spans_max()` or
+      `llama_n_spans_max(ctx)` for the span limit per physical microbatch.
+      The current limit is 64 with MEAN, CLS or LAST embedding pooling
+      and 1,024 otherwise.
+    - `LlamaBatchExt` counts distinct nonzero span IDs in the submitted range.
+      Decision heads that assign spans to questions and options count each
+      separately. Oversized requests raise `ValueError` before inference.
+      [Batch limits](docs/wiki/modules/LlamaBatch.md#submission-and-outputs)
+
+- MTP and DFlash speculative decoding
+
+    - MTP now uses `n_embd_nextn()` to size hidden state rows on both host
+      and device. This prevents buffer overruns on Qwen4-35B-A3B, where
+      each state contains 8,192 floats and `n_embd_out()` reports 2,048.
+      Python checks draft and target widths before creating the draft
+      context and rejects out-of-range device transfers.
+      [NextN state handling](docs/wiki/modules/LlamaSpeculative.md#lower-level-embedding-processing)
+    - DFlash2 now reads `dflash.target_feature_tap` from the draft GGUF.
+      Qwen4 drafts that specify `attn_input` receive the target model's
+      attention inputs on both host and device transfer paths. Older drafts
+      without this key keep the `layer_input` default. Initialization fails
+      if the target cannot provide the requested inputs.
+    - Older draft GGUFs can lack M-RoPE sections. Python now reads the draft
+      RoPE type after llama.cpp creates the context and supplies missing
+      sections. This fixes position dimension errors during both host and
+      device feature transfer.
+
+- Model loading and inspection
+
+    - `no_alloc=True` selects `LLAMA_LOAD_MODE_NONE` to avoid a native
+      assertion when memory mapping is selected automatically or explicitly.
+      Serialized settings retain the effective load mode.
+    - `Llama.n_layer_swa()`, `LlamaModel.n_layer_swa()` and
+      `llama_model_n_layer_swa()` report how many layers use sliding-window
+      attention. `Llama.n_swa()` reports the window size in tokens. For example,
+      Gemma4-E4B uses a 512-token window in 35 of its 42 layers.
+      [Model inspection](docs/wiki/core/Llama.md#model-inspection)
+    - `Llama.state_seq_compat_id()`, `LlamaContext.state_seq_compat_id()` and
+      `llama_state_seq_compat_id(ctx)` return a 64-bit ID for the sequence
+      state layout and RoPE settings. The ID is independent of token history.
+      Before reusing a sequence, also check that model weights and adapters match.
+    - `Llama.uses_kv_rows()`, `LlamaContext.uses_kv_rows()` and
+      `llama_uses_kv_rows(ctx)` report whether the context is using fused
+      KV rows. The binding covers Windows, Linux and macOS.
+    - `llama_get_memory_available()` reports host RAM available without
+      swapping. `llama_model_lazy_size(model)` reports the size of host
+      weights read on demand. Both return bytes.
+    - `llama_model_moe_cache_borrow_n_tokens(model, dev)` reports the
+      microbatch token limit for borrowing a device's compute buffer.
+      `llama_get_moe_cache_borrow_size(ctx, dev)` reports the bytes borrowed
+      for cached experts, or the planned amount with `no_alloc=True`.
+      `llama_get_compute_shareable(ctx)` checks whether a context can share
+      compute buffers with a compatible paired context.
+    - `llama_test_get_moe_cache_borrow_info(ctx, dev)` reports how many MoE
+      cache layers a device keeps in its compute buffer, the largest
+      microbatch that preserves them and how often they have been filled.
+
+- Quantization
+
+    - `GGMLType`, `GGMLFType` and `llama_ftype` now recognize `PTQ1_0`
+      ternary quantization.
+    - `llama_model_quantize_params` now includes `dkl_probes`, matching the
+      native ABI and preventing writes past the Python buffer when retrieving
+      default parameters. Pass an array of `llama_model_probe_data` entries
+      to use measured delta-KL scores when targeting a file size or bits per
+      weight. End the array with a null name.
+    - `llama_quant_get_fallback_type(tensor, type)` returns the GGML type
+      the quantizer would use for the tensor's shape.
+
+- GGML bindings and RPC compatibility
+
+    - Python now covers all 139 public functions in `ggml-alloc.h` and
+      `ggml-backend.h`. The bindings support sizing and reserving buffers,
+      sharing them across allocators and schedulers, intercepting weight
+      copies, creating meta devices and comparing graphs across backends.
+    - The `ggml_context` layout now includes `compute_type`. Use
+      `ggml_get_compute_type()` and `ggml_set_compute_type()` to inspect or
+      select F32 (default) or BF16 results for `MUL_MAT` and `MUL_MAT_ID`.
+      Use `ggml_set_type()` to override one result before allocation.
+      BF16 requires backend support.
+    - RPC preflight now checks for protocol `12.0.0`. Upgrade v11 servers
+      alongside the client to avoid a protocol mismatch.
+
+- feat: Sync llama.cpp llama/mtmd/ggml API Binding 20261219
+
+More information see: https://github.com/JamePeng/llama-cpp-python/compare/c5a76e9b180e520384b25ffda1740a043b91cee8...8cc15ac30dfb0d199337f7db4c0bfb9bcf55ff30
+
 
 ## [0.4.10-Milestone] Day-one Qwen4 multimodal chat and SystemOne decisions
 
