@@ -3026,32 +3026,31 @@ class LlamaTokenDataArray:
         self._default_ids = np.arange(self.n_vocab, dtype=np.intc)
         self._id_view[:] = self._default_ids
 
-        # Construct the llama_cpp C structure.
-        # 'data' is assigned a direct pointer to the underlying NumPy memory buffer.
+        # Keep the original allocation separate from the sampler's mutable window.
+        self._base_ptr = self.candidates_data.ctypes.data_as(llama_cpp.llama_token_data_p)
         self.candidates = llama_cpp.llama_token_data_array(
-            data=self.candidates_data.ctypes.data_as(llama_cpp.llama_token_data_p),
+            data=self._base_ptr,
             size=self.n_vocab,
             selected=-1,
             sorted=False,
         )
 
     def copy_logits(self, logits: npt.NDArray[np.single]):
-        """
-        Synchronizes the memory buffer with new logit data from the model.
-        """
-        # Step 1: Transfer new logits from the model output to our working buffer.
+        """Restore the full vocabulary before sampling or grammar resampling."""
         self._logit_view[:] = logits
-
-        # Step 2: Critical Reset.
-        # Samplers (like top-k or top-p) reorder elements in memory during processing.
-        # We must reset token IDs every step to ensure logical consistency for the next run.
         self._id_view[:] = self._default_ids
-
-        # Step 3: Metadata update.
-        # Inform the llama.cpp backend that the buffer is full and currently unsorted.
+        # Samplers can reorder candidates and XTC can also advance data.
+        self.candidates.data = self._base_ptr
         self.candidates.size = self.n_vocab
         self.candidates.sorted = False
         self.candidates.selected = -1
+
+    def selected_token(self) -> int:
+        candidates = self.candidates
+        selected = candidates.selected
+        if not 0 <= selected < candidates.size:
+            raise RuntimeError("Sampler did not select a valid candidate")
+        return int(candidates.data[selected].id)
 
     def close(self):
         """
@@ -3070,6 +3069,7 @@ class LlamaTokenDataArray:
 
         # Setting to None ensures no stale pointer references remain.
         self.candidates = None
+        self._base_ptr = None
 
     def __del__(self):
         # Ensures memory cleanup in case close() was not called explicitly.
@@ -3750,26 +3750,16 @@ class LlamaSamplingContext:
                 ctypes.byref(cur_p.candidates)
             )
 
-            llama_cpp.llama_sampler_apply(
-                self.sampler_chain.sampler,
-                ctypes.byref(cur_p.candidates)
-            )
-            # grammar-first return directly
-            selected = cur_p.candidates.selected
-            return int(cur_p._id_view[selected])
-
-
         # 5. sampling chain
         llama_cpp.llama_sampler_apply(
             self.sampler_chain.sampler,
             ctypes.byref(cur_p.candidates)
         )
 
-        selected = cur_p.candidates.selected
-        token = int(cur_p._id_view[selected])
+        token = cur_p.selected_token()
 
         # 6. grammar rejection sampling
-        if self.grammar_sampler:
+        if self.grammar_sampler and not grammar_first:
 
             self._single_token.id = token
             self._single_token.logit = 1.0
@@ -3798,8 +3788,7 @@ class LlamaSamplingContext:
                 ctypes.byref(cur_p.candidates)
             )
 
-            selected = cur_p.candidates.selected
-            token = int(cur_p._id_view[selected])
+            token = cur_p.selected_token()
 
         return token
 

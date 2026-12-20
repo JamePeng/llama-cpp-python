@@ -421,7 +421,7 @@ def test_sampling_suppression_and_bias_match_native_chain(sampling_model, suppre
             reference.add_dist(42)
         lib.llama_sampler_apply(reference.sampler, ctypes.byref(native.candidates))
     expected = native.candidates_data[:native.candidates.size]
-    token = int(expected["id"][native.candidates.selected])
+    token = native.candidates.data[native.candidates.selected].id
     assert token not in suppressed
     context = SimpleNamespace(
         get_sampled_token_ith=lambda _: lib.LLAMA_TOKEN_NULL,
@@ -485,7 +485,7 @@ def test_sampling_modes_match_native_selection(sampling_model):
                     expected = internals.LlamaTokenDataArray(n_vocab=32)
                     expected.copy_logits(logits)
                     lib.llama_sampler_apply(reference.sampler, ctypes.byref(expected.candidates))
-                    token = int(expected._id_view[expected.candidates.selected])
+                    token = expected.candidates.data[expected.candidates.selected].id
                     assert sampler.sample(SimpleNamespace(), logits=logits) == token, mode
                     actual = sampler._cur_p
                     assert actual.candidates.size == expected.candidates.size, mode
@@ -509,6 +509,20 @@ def test_sampling_suppression_survives_grammar_resampling(sampling_model, gramma
         sampler.grammar_sampler = SimpleNamespace(grammar=grammar.sampler, close=lambda: None)
         assert sampler.sample(SimpleNamespace(), logits=logits, grammar_first=grammar_first) == 29
     np.testing.assert_array_equal(logits, np.arange(32, dtype=np.float32))
+
+
+def test_sampling_xtc_reuses_full_vocabulary(sampling_model):
+    params = internals.LlamaSamplingParams(
+        temp=0.0, xtc_probability=1.0, xtc_threshold=0.15, min_keep=1,
+        samplers=[internals.CommonSamplerType.XTC],
+    )
+    logits = np.full(32, -np.inf, dtype=np.float32)
+    logits[:3] = [2.0, 1.9, 1.8]  # XTC skips the first two candidates.
+    with closing(internals.LlamaSamplingContext(params, sampling_model)) as sampler:
+        for offset in (0, 1):
+            token = sampler.sample(SimpleNamespace(), logits=np.roll(logits, offset))
+            assert token == offset + 2
+            assert sampler._cur_p.candidates.size == 30
 
 
 def test_sampling_backend_selected_token_skips_cpu_suppression(sampling_model):
