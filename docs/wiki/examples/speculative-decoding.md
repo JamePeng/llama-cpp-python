@@ -69,12 +69,13 @@ speculative rollback still operates within the target's available rollback
 window. It does not disable all checkpoints or make draft-state restoration
 unnecessary.
 
-The engine clamps the draft length to the sidecar's trained block size.
-DFlash2 and LiliCorr read selector lattices and do not activate the backend
-vocabulary sampler. For DSpark, `draft_p_min` filters predicted acceptance
-confidence; for MTP/DFlash it filters token probability, and for DFlash2/LiliCorr
-it filters the selected transition. Start at `0` and measure the effect of
-raising it on total throughput, as well as acceptance.
+DSpark can propose the full trained block when sampling from the anchor.
+Otherwise the proposal limit is `dflash.block_size - 1`. Keep
+`draft_p_min=0` if the draft has no confidence head. With a confidence
+head, raising the threshold filters proposals by predicted acceptance.
+Compare throughput as well as acceptance. See the
+[variant table](../modules/LlamaSpeculative.md#variant-detection-and-execution)
+for the other draft heads.
 
 ## Compare host and device feature transfer
 

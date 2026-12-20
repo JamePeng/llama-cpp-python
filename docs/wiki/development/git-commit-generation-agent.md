@@ -189,17 +189,13 @@ Signed-off-by: Developer Name <developer@example.com>
 ### Example 3: Documentation Update
 
 ```text
-docs(speculative): document n-gram map k/k4v modes and new parameters
+docs(speculative): explain n-gram lookup and configuration
 
-Reflect the recent architectural upgrades to `LlamaNGramMapDecoding` in
-the official documentation.
-
-- Document the new `__init__` parameters (`mode`, `min_hits`,
-  `max_entries_per_key`) and their validation rules.
-- Add a detailed comparison table explaining the memory and behavior
-  differences between the `"k"` and `"k4v"` lookup modes.
-- Add a strong production warning against the legacy `LlamaPromptLookupDecoding`
-  implementation.
+- Compare position lookup in NGRAM_MAP_K with continuation voting
+  in NGRAM_MAP_K4V.
+- Show how to configure both engines through SpecConfig.
+- Explain how ngram_min_hits and ngram_max_entries_per_key affect
+  K4V proposals.
 
 Signed-off-by: Developer Name <developer@example.com>
 

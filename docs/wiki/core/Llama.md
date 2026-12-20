@@ -308,13 +308,16 @@ override. Set `n_ctx` separately to request the runtime context size.
 | `chat_template_name` | `Optional[str]` | `None` | Named chat template passed to the generic MTMD handler created by `mmproj_path`. |
 | `chat_handler_kwargs` | `Dict[str, Any]` | `{}` | Additional keyword arguments passed to the generic MTMD chat handler created by `mmproj_path`. |
 | `tokenizer` | `Optional[BaseLlamaTokenizer]` | `None` | Override [`tokenize()` and `detokenize()`](#tokenization-and-special-tokens). The default uses the model's GGUF vocabulary. |
-| `draft_model` | `Optional[LlamaDraftModel]` | `None` | Deprecated stateless draft callback kept for compatibility. New code should use `speculative`. |
-| `speculative` | `Optional[Union[SpecConfig, LlamaSpecEngine]]` | `None` | Stateful speculative configuration or engine. Supports the complete begin/draft/process/accept lifecycle; it cannot be combined with `draft_model`. |
+| `speculative` | `Optional[Union[SpecConfig, LlamaSpecEngine]]` | `None` | Pass a [configuration or engine](../modules/LlamaSpeculative.md#data-classes-and-interfaces). Omit it for ordinary generation. |
 | `ctx_checkpoints` | `int` | `16` | Max hybrid/recurrent prompt checkpoints to keep. `0` disables these snapshots. Ordinary text requests can still extend the live prefix; branching or shorter prompts require a fresh prefill. See [zero-checkpoint limits](../features/caching.md#hybrid-checkpoints-and-cache-misses). |
 | `checkpoint_interval` | `int` | `4096` | Token interval for saving periodic Hybrid/Recurrent checkpoints during long prompt evaluation. |
 | `checkpoint_on_device` | `bool` | `False` | Store Hybrid/Recurrent checkpoint tensor payloads in `llama_context`-owned device buffers via `LLAMA_STATE_SEQ_FLAGS_ON_DEVICE`. Reduces device-to-host copy overhead, but only one active checkpoint per `seq_id` is safe. |
 | `last_n_tokens_size` | `int` | `64` | Legacy constructor setting retained for serialization compatibility. Configure repetition history with per-request `penalty_last_n`; zero disables it. |
 | `spm_infill` | `bool` | `False` | Use the Suffix/Prefix/Middle order for infill instead of Prefix/Suffix/Middle. |
+
+> **0.4.12 API change** — The Python constructor rejects the removed
+> `draft_model` keyword, including `draft_model=None`. See the
+> [speculative decoding migration guide](../modules/LlamaSpeculative.md#migrating-to-0412).
 
 ### Runtime Logging Parameters
 
@@ -1018,13 +1021,16 @@ The `Llama` class allows you to load multiple LoRAs into VRAM and apply them dyn
 
 3. **Speculative Decoding**:
 
-    New code should pass `SpecConfig` through the `speculative` argument. This enables the stateful begin/draft/process/accept lifecycle, including verification batches, acceptance feedback, recurrent-state rollback, and per-run statistics.
+    Pass a `SpecConfig` or a custom [`LlamaSpecEngine`](../modules/LlamaSpeculative.md#llamaspecengine)
+    through `speculative`. With a configuration, `Llama` creates the engine
+    and sizes the target output buffers automatically.
 
     Current engines use sequence ID `0`. Qwen3.5 image chat supports MTP with
     compatible MTP heads and a matching vision projector. `NGRAM_MAP_K` and
     `NGRAM_MAP_K4V` can consume a completed MTMD prompt handoff; negative media
     IDs remain in history, but proposals stop before the first negative ID.
-    DFlash-family engines receive target-layer captures after each MTMD decode.
+    DFlash-family engines use target-layer captures and skip multi-row media
+    batches pinned to one position.
     Inkling 2 Mini image chat supports both DFlash2 and DSpark with the matching
     projector. See the [configuration and benchmarks](../examples/vision/vision-inkling2.md)
     and [media support boundaries](../modules/LlamaSpeculative.md#native-draft-positions-and-image-batches).
@@ -1089,16 +1095,11 @@ The `Llama` class allows you to load multiple LoRAs into VRAM and apply them dyn
     )
     ```
 
-    DFlash, DFlash2, and DSpark require a compatible external draft GGUF. Their
-    effective draft length is limited by the GGUF's trained block size. DFlash2
-    supports explicit `DRAFT_DFLASH2` selection. Generic `DRAFT_DFLASH` uses
-    `llama_model_dflash_variant()` to select any DFlash-family head, including
-    DSpark and LiliCorr; explicit types reject mismatched sidecars.
-    `draft_p_min` filters token probability for DFlash, selector-transition
-    probability for DFlash2, and predicted acceptance confidence for DSpark.
-    DFlash2 reads unmasked selector rows and does not activate backend vocabulary
-    sampling. Benchmark draft length and threshold together; longer blocks only
-    help when their additional accepted tokens outweigh verification cost.
+    Generic `DRAFT_DFLASH` detects the variant from the draft GGUF. Explicit
+    types reject mismatched drafts. Most variants reserve one block position
+    for the anchor. DSpark can use the full block when sampling from the anchor.
+    See [variant limits and thresholds](../modules/LlamaSpeculative.md#variant-detection-and-execution)
+    for DFlash, DFlash2, DSpark and LiliCorr.
 
     **N-gram lookup**
 
@@ -1114,7 +1115,11 @@ The `Llama` class allows you to load multiple LoRAs into VRAM and apply them dyn
     )
     ```
 
-    MTP and n-gram draft lengths are independent: draft-family engines use `draft_n_max`, while K/K4V use `ngram_size_m`. The implementation keeps the complete `[last_verified_token, draft...]` verification batch together and limits the effective draft length to `n_batch - 1`. With `ctx_checkpoints=0` on a Hybrid/Recurrent target, the target's native rollback window also caps this length.
+    Model-backed engines use `draft_n_max`. K and K4V use `ngram_size_m`.
+    Both limits are capped at `n_batch - 1` to fit the anchor and proposal
+    in one verification batch. On hybrid or recurrent targets, K and K4V
+    require `ctx_checkpoints > 0`. Model-backed engines can use zero checkpoints
+    when the target has native rollback slots and the draft can follow rollback.
 
     After generation, inspect `llm.last_speculative_stats`. See [engine configuration](../modules/LlamaSpeculative.md) and [runtime statistics](../modules/LlamaSpeculative.md#runtime-statistics).
 

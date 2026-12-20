@@ -8,19 +8,13 @@ version_target: "latest"
 
 # Llama Speculative Decoding
 
-[Choose an engine](#implementation-status) · [Quick start](#recommended-entry-point) · [Types and interfaces](#data-classes-and-interfaces) · [Settings](#specconfig) · [Media and state](#limitations-and-lifecycle-notes) · [Metrics](#runtime-statistics) · [Tuning](#benchmarking-and-tuning) · [Engine API](#engine-reference)
+[Choose an engine](#implementation-status) · [Quick start](#recommended-entry-point) · [Settings](#specconfig) · [Tuning](#benchmarking-and-tuning) · [API reference](#data-classes-and-interfaces)
 
 ## Overview
 
-A draft engine predicts several tokens ahead. The target checks them in
-one batch. Decoding speeds up when verifying the accepted tokens together
-saves more time than drafting and rollback cost.
-
-| One verification step | Tokens |
-| --- | --- |
-| Draft proposes | `A B C` |
-| Target agrees through `B`, then selects `X` | `A B X` |
-| Result | Keep `A B`, discard `C` and continue from `X`. |
+A draft engine predicts several tokens and the target checks them in one
+batch. If the draft proposes `A B C` and the target selects `A B X`,
+generation keeps `A B` and continues from `X`.
 
 ## Implementation Status
 
@@ -71,61 +65,8 @@ with closing(Llama(
     print("Output tokens/s:", stats["generation_tokens_per_second"])
 ```
 
-**Establish a baseline.** Load a second instance with `speculative=None`
-after closing the first. Compare wall time for the same prompt, sampling
-settings and stopping rule. Record the actual output length in both runs.
-High acceptance alone does not guarantee a faster reply.
-
-### Calling the high-level API
-
-Pass `speculative` when creating `Llama`. Use `None` or `SpecConfig()` to
-disable drafting. With an enabled config, `Llama` sizes the output buffers,
-creates the engine and handles verification and rollback.
-
-| Call | Input | Result |
-| --- | --- | --- |
-| `llm.create_completion(prompt)` | Text or a list of token IDs | Completion dictionary. Read `result["choices"][0]["text"]`. |
-| `llm(prompt)` | Text | Same response format. Set `max_tokens` explicitly when comparing these calls. |
-| `llm.create_chat_completion(messages=...)` | Chat messages | Chat completion dictionary. Read `result["choices"][0]["message"]`. |
-| [`llm.generate(tokens)`](../core/Llama.md#generate) | Token IDs | Generator of token IDs. Handle [EOG](#stopping-at-eog) and close on early exit. |
-
-The completion APIs return iterators of chunks with `stream=True`.
-Use `temperature` for completions and `temp` for `generate()`.
-Finish or close the stream before reading [`llm.last_speculative_stats`](#runtime-statistics).
-
-## Data classes and interfaces
-
-Import the following types from `llama_cpp.llama_speculative`.
-For most applications, choose a `SpeculativeType` and put it in a
-`SpecConfig`. The configuration describes **what to load**. The engine
-tracks **what the target has verified** for the current request.
-
-| Type | Kind | Role |
-| --- | --- | --- |
-| [`SpeculativeType`](#speculativetype) | `IntEnum` | Selects the algorithm in `config.spec_type`. |
-| [`SpecConfig`](#specconfig) | Dataclass | Stores loading options, proposal limits and n-gram settings. |
-| [`LlamaSpecEngine`](#llamaspecengine) | Abstract base class | Defines how `Llama` asks for proposals and reports verification results. |
-| [`LlamaNGramMapDecoding`](#direct-construction) | Concrete engine | Indexes verified token history for K or K4V lookup. |
-| [`LlamaMTPDecoding`](#mtp-engine) | Concrete engine | Uses target hidden states with built-in heads or an external assistant. |
-| [`LlamaDFlashDecoding`](#dflash-dflash2-and-dspark-engine) | Concrete engine | Uses selected target features with DFlash, DFlash2, DSpark or LiliCorr. |
-| [`LlamaDraftModel`](#llamadraftmodel) | Legacy callback interface | Accepts token history through the separate `draft_model=` argument. |
-
-The two model-backed engines share the private
-[`_LlamaModelDraftEngine`](#_llamamodeldraftengine) base. For a custom
-algorithm, implement `LlamaSpecEngine` directly.
-
-### What does `Llama` store?
-
-| Constructor argument | `llm.speculative_config` | `llm.speculative` |
-| --- | --- | --- |
-| `speculative=None` | `None` | `None` |
-| `speculative=SpecConfig()` | The disabled config | `None` |
-| `speculative=config` with an enabled type | The supplied config | An engine created by the [factory](#engine-factories) |
-| `speculative=engine` | `None` | The supplied engine |
-
-After generation, [`llm.last_speculative_stats`](#runtime-statistics)
-is a separate dictionary of request metrics. A draft checkpoint is an
-opaque engine-owned handle. Neither belongs to `SpecConfig`.
+To measure speedup, repeat the request with `speculative=None` and compare
+[wall time and throughput](#benchmarking-and-tuning).
 
 ## MTP Engine
 
@@ -524,6 +465,9 @@ through cleanup and synchronization.
 
 ## Benchmarking and Tuning
 
+High acceptance improves latency only when the saved target work outweighs
+drafting and rollback costs.
+
 1. **Measure the baseline.** Warm up each configuration, alternate run order
    and keep the prompt, seed, context size and stopping rule fixed.
 2. **Tune draft length.** If late positions rarely match, shorten the
@@ -654,6 +598,58 @@ The optimal split depends on the model and hardware. Across six pairs of
 2,048-token runs, sampling saved 0.188 s while target decode took 0.149 s
 longer on average. The net saving was 0.027 s after other work. Default scheduling
 leaves the cause of the decode variation unresolved.
+
+## Data classes and interfaces
+
+[High-level calls](#calling-the-high-level-api) · [Engine API](#engine-reference) · [Deprecated APIs](#deprecated-apis)
+
+Import the following types from `llama_cpp.llama_speculative`.
+For most applications, choose a `SpeculativeType` and put it in a
+`SpecConfig`. The configuration describes **what to load**. The engine
+tracks **what the target has verified** for the current request.
+
+| Type | Kind | Role |
+| --- | --- | --- |
+| [`SpeculativeType`](#speculativetype) | `IntEnum` | Selects the algorithm in `config.spec_type`. |
+| [`SpecConfig`](#specconfig) | Dataclass | Stores loading options, proposal limits and n-gram settings. |
+| [`LlamaSpecEngine`](#llamaspecengine) | Abstract base class | Defines how `Llama` asks for proposals and reports verification results. |
+| [`LlamaNGramMapDecoding`](#direct-construction) | Concrete engine | Indexes verified token history for K or K4V lookup. |
+| [`LlamaMTPDecoding`](#mtp-engine) | Concrete engine | Uses target hidden states with built-in heads or an external assistant. |
+| [`LlamaDFlashDecoding`](#dflash-dflash2-and-dspark-engine) | Concrete engine | Uses selected target features with DFlash, DFlash2, DSpark or LiliCorr. |
+
+The two model-backed engines share the private
+[`_LlamaModelDraftEngine`](#_llamamodeldraftengine) base. For a custom
+algorithm, implement `LlamaSpecEngine` directly.
+
+### What does `Llama` store?
+
+| Constructor argument | `llm.speculative_config` | `llm.speculative` |
+| --- | --- | --- |
+| `speculative=None` | `None` | `None` |
+| `speculative=SpecConfig()` | The disabled config | `None` |
+| `speculative=config` with an enabled type | The supplied config | An engine created by the [factory](#engine-factories) |
+| `speculative=engine` | `None` | The supplied engine |
+
+After generation, [`llm.last_speculative_stats`](#runtime-statistics)
+is a separate dictionary of request metrics. A draft checkpoint is an
+opaque engine-owned handle. Neither belongs to `SpecConfig`.
+
+### Calling the high-level API
+
+Pass `speculative` when creating `Llama`. Use `None` or `SpecConfig()` to
+disable drafting. With an enabled config, `Llama` sizes the output buffers,
+creates the engine and handles verification and rollback.
+
+| Call | Input | Result |
+| --- | --- | --- |
+| `llm.create_completion(prompt)` | Text or a list of token IDs | Completion dictionary. Read `result["choices"][0]["text"]`. |
+| `llm(prompt)` | Text | Same response format. Set `max_tokens` explicitly when comparing these calls. |
+| `llm.create_chat_completion(messages=...)` | Chat messages | Chat completion dictionary. Read `result["choices"][0]["message"]`. |
+| [`llm.generate(tokens)`](../core/Llama.md#generate) | Token IDs | Generator of token IDs. Handle [EOG](#stopping-at-eog) and close on early exit. |
+
+The completion APIs return iterators of chunks with `stream=True`.
+Use `temperature` for completions and `temp` for `generate()`.
+Finish or close the stream before reading [`llm.last_speculative_stats`](#runtime-statistics).
 
 ## Engine Reference
 
@@ -837,15 +833,25 @@ the target model.
 
 ### `LlamaDraftModel`
 
-This legacy abstract interface defines a single method,
-`__call__(input_ids, /, **kwargs)`. `Llama(draft_model=callback)` passes
-a one-dimensional `np.intc` history array as a positional argument and
-expects a continuation array of the same dtype. The callback receives
-no acceptance or rollback feedback. `Llama.generate()` skips this path
-on hybrid targets.
+- **0.3.48** introduced `SpecConfig` and `LlamaSpecEngine`, deprecated the
+  `Llama(draft_model=...)` callback and removed `LlamaPromptLookupDecoding`.
+- **0.4.12** removes the `LlamaDraftModel` class and the Python constructor's
+  `draft_model` keyword. Passing that keyword raises `TypeError`, even when
+  its value is `None`.
 
-Passing both `draft_model` and `speculative` raises `ValueError`, even
-with `SpecConfig()`. Use [an n-gram engine](#n-gram-map-engines) for token lookup.
+### Migrating to 0.4.12
+
+| Previous use | How to migrate |
+| --- | --- |
+| `draft_model=None` | Omit the keyword or pass `speculative=None`. |
+| Prompt lookup | Pass `speculative=SpecConfig(spec_type=SpeculativeType.NGRAM_MAP_K)`. [Choose the key and proposal lengths](#n-gram-map-engines). |
+| Custom `__call__(input_ids)` | Implement [`LlamaSpecEngine.draft()`](#llamaspecengine) and pass the instance as `speculative=engine`. Return up to `n_max` continuation IDs, excluding the anchor. |
+| External draft GGUF | Set `draft_model_path` on the corresponding MTP or DFlash-family `SpecConfig`. |
+
+The [server option](#server-configuration) `--draft_model ngram-map-k`
+selects an algorithm and remains available. Older pickles with
+`draft_model=None` still load. If a pickle contains a callback, recreate
+the model with the new interface and save it again.
 
 ## Related Links
 
