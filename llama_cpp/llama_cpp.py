@@ -5695,6 +5695,30 @@ def llama_arch_supports_mixed_batch(arch: int) -> bool:
     ...
 
 
+# LLAMA_API int32_t llama_batch_ext_add_embd_tensor(
+#         llama_batch_ext * batch, llama_seq_id seq_id, const ggml_tensor * src,
+#         int32_t offset, int32_t n_tokens);
+@ctypes_function_llama_ext(
+    [
+        "llama_batch_ext_add_embd_tensor",
+        "?llama_batch_ext_add_embd_tensor@@YAHPEAUllama_batch_ext@@HPEBUggml_tensor@@HH@Z",
+        "__Z31llama_batch_ext_add_embd_tensorP15llama_batch_extiPK11ggml_tensorii",
+        "_Z31llama_batch_ext_add_embd_tensorP15llama_batch_extiPK11ggml_tensorii",
+    ],
+    [llama_batch_ext_p_ctypes, llama_seq_id, ggml_tensor_p, ctypes.c_int32, ctypes.c_int32],
+    ctypes.c_int32,
+    required=False,
+)
+def llama_batch_ext_add_embd_tensor(
+    batch: llama_batch_ext_p, seq_id: int, src: ggml_tensor_p, offset: int, n_tokens: int, /
+) -> int:
+    """Copy contiguous F32 rows and return the first batch index or a negative error.
+
+    The source must be ready to read and can be released on return. Set positions separately.
+    """
+    ...
+
+
 # // FIXME temporary function for better error messages
 # LLAMA_API bool llama_arch_supports_save(llm_arch arch);
 @ctypes_function_llama_ext(
