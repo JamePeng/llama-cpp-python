@@ -94,7 +94,6 @@ def generation_model(model, monkeypatch):
     llm._model = object()
     llm._abort_event = threading.Event()
     llm._active_speculative_phase_stats = None
-    llm.draft_model = None
     llm.eval_calls = []
 
     def evaluate(tokens, **kwargs):

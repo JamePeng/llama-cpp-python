@@ -186,7 +186,7 @@ def test_moe_cache_cpu_share_validation_and_restore(monkeypatch):
             with pytest.raises(RuntimeError, match="model load boundary"):
                 model.__init__(MODEL, moe_cache_size=1024, moe_cache_cpu_share=share, verbose=False)
             assert model.context_params.moe_cache_cpu_share == pytest.approx(share)
-            model.chat_format = model.chat_handler = model.draft_model = model.speculative_config = None
+            model.chat_format = model.chat_handler = model.speculative_config = None
             state = model.__getstate__()
         assert state["moe_cache_cpu_share"] == pytest.approx(share)
 
@@ -309,17 +309,32 @@ def test_constructor_preserves_zero_seed():
         assert model.__getstate__()["seed"] == 0
 
 
-def test_pickle_preserves_embeddings_and_n_keep():
+def test_pickle_preserves_embeddings_n_keep_and_speculative_config():
+    from llama_cpp.llama_speculative import SpecConfig, SpeculativeType
+
+    config = SpecConfig(spec_type=SpeculativeType.NGRAM_MAP_K, ngram_size_m=4)
     with closing(llama_cpp.Llama(MODEL, vocab_only=True, n_ctx=64, embeddings=True,
-                                 n_keep=17, verbose=False)) as model:
+                                 n_keep=17, speculative=config, verbose=False)) as model:
+        assert "draft_model" not in model.__getstate__()
         payload = pickle.dumps(model)
     with closing(pickle.loads(payload)) as restored:
         assert restored.context_params.embeddings
         assert restored.n_keep == 17
+        assert restored.speculative_config == config
+        assert restored.speculative is not None
+
+
+def test_removed_draft_callback_is_not_silently_ignored():
+    for value in (None, Mock()):
+        with pytest.raises(TypeError, match="draft_model.*speculative"):
+            llama_cpp.Llama(MODEL, draft_model=value)
+    with closing(object.__new__(llama_cpp.Llama)) as model:
+        with pytest.raises(TypeError, match="draft_model.*speculative"):
+            model.__setstate__(dict(model_path=MODEL, draft_model=Mock()))
 
 
 @pytest.mark.parametrize("settings, expected", [
-    ({"embedding": True}, True),
+    ({"embedding": True, "draft_model": None}, True),
     ({"embedding": True, "embeddings": False}, False),
 ])
 def test_restore_legacy_embedding_setting(settings, expected):
