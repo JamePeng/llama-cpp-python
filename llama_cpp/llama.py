@@ -50,7 +50,6 @@ import llama_cpp.llama_chat_format as llama_chat_format
 import llama_cpp.llama_multimodal as llama_multimodal
 
 from llama_cpp.llama_speculative import (
-    LlamaDraftModel,
     LlamaSpecEngine,
     SpecConfig,
     SpeculativeType,
@@ -198,7 +197,6 @@ class Llama:
         chat_format: Optional[str] = None,
         chat_handler: Optional[llama_chat_format.LlamaChatCompletionHandler] = None,
         # Speculative Decoding
-        draft_model: Optional[LlamaDraftModel] = None,
         speculative: Optional[Union[SpecConfig, LlamaSpecEngine]] = None,
         # Tokenizer Override
         tokenizer: Optional[BaseLlamaTokenizer] = None,
@@ -311,13 +309,9 @@ class Llama:
             numa: numa policy
             chat_format: String specifying the chat format to use when calling create_chat_completion.
             chat_handler: Optional chat handler to use when calling create_chat_completion.
-            draft_model: Optional draft model to use for speculative decoding.
-                Deprecated; use ``speculative=SpecConfig(...)`` for the
-                llama.cpp-compatible stateful speculative-decoding lifecycle.
-            speculative: Speculative decoding configuration or an initialized
-                speculative engine. Its fields mirror llama.cpp's ``--spec-*``
-                arguments, including draft length, probability threshold,
-                draft model, cache types and backend sampling.
+            speculative: A ``SpecConfig`` for a built-in decoding strategy or an
+                initialized ``LlamaSpecEngine`` for custom proposals. Defaults to
+                ordinary generation.
             tokenizer: Optional tokenizer to override the default tokenizer from llama.cpp.
             moe_cache_size: Device cache size in bytes for MoE experts kept in host memory,
                 split among devices like layers. Requires a GPU and MoE model;
@@ -359,6 +353,11 @@ class Llama:
         self.verbose = verbose
         self.verbosity = verbosity
         self._stack = contextlib.ExitStack()
+        if "draft_model" in kwargs:
+            raise TypeError(
+                "Llama(draft_model=...) was removed in 0.4.12. "
+                "Use speculative= with a SpecConfig or LlamaSpecEngine."
+            )
         if moe_cache_size < 0:
             raise ValueError("moe_cache_size must be nonnegative")
         if not 0.0 <= moe_cache_cpu_share <= 1.0:
@@ -437,9 +436,6 @@ class Llama:
         if isinstance(model_shards, (str, bytes, os.PathLike)):
             raise ValueError("model_shards must be a sequence of paths")
         self.model_shards = tuple(os.fspath(path) for path in (model_shards or ()))
-
-        if draft_model is not None and speculative is not None:
-            raise ValueError("draft_model and speculative cannot be used together")
 
         if isinstance(speculative, SpecConfig):
             speculative.validate()
@@ -717,7 +713,7 @@ class Llama:
         # Stateful speculative decoding requests every native verification
         # output only while checking a draft. It does not require copying every
         # vocabulary row into the long-lived Python ``scores`` matrix.
-        self._logits_all = logits_all if draft_model is None else True
+        self._logits_all = logits_all
 
         self.context_params.embeddings = embeddings
         self.context_params.offload_kqv = offload_kqv
@@ -800,7 +796,7 @@ class Llama:
             speculative_enabled = (
                 speculative.enabled() if isinstance(speculative, SpecConfig) else speculative is not None
             )
-            if draft_model is not None or speculative_enabled:
+            if speculative_enabled:
                 self._require_model_operation("speculative")
             if self._logits_all:
                 self._require_model_operation("logits")
@@ -892,7 +888,6 @@ class Llama:
             str, llama_chat_format.LlamaChatCompletionHandler
         ] = {}
 
-        self.draft_model = draft_model
         if isinstance(speculative, SpecConfig):
             if not speculative.enabled():
                 self.speculative = None
@@ -2740,8 +2735,7 @@ class Llama:
                     if tokens_or_none is not None:
                         tokens.extend(tokens_or_none)
 
-                    # Rollback Check: A previously evaluated token (e.g. from speculative decoding)
-                    # mismatched the newly sampled token. We must rollback the KV cache.
+                    # A mismatch can also come from tokens sent into the generator.
                     if sample_idx < self.n_tokens and token != self._input_ids[sample_idx]:
                         if self.speculative is not None:
                             speculative_rollbacks += 1
@@ -2809,7 +2803,7 @@ class Llama:
                                     self.reset()
                         else:
                             if self.verbose and self.speculative is None:
-                                print(f"Llama.generate: Draft token rejected. Truncating context to {sample_idx}.", file=sys.stderr)
+                                print(f"Llama.generate: Token mismatch. Truncating context to {sample_idx}.", file=sys.stderr)
                             if self.speculative is not None:
                                 speculative_native_rollbacks += 1
                             self._memory_seq_rm_or_raise(
@@ -2866,21 +2860,6 @@ class Llama:
                         pending_draft_count = len(draft_tokens)
                         speculative_drafted += len(draft_tokens)
 
-                # Deprecated stateless draft-model compatibility path.
-                elif self.draft_model is not None:
-                    if self.is_hybrid:
-                        if self.verbose:
-                            print("Llama.generate: Speculative decoding is skipped for Hybrid models.", file=sys.stderr)
-                    else:
-                        self.input_ids[self.n_tokens : self.n_tokens + len(tokens)] = tokens
-                        draft_tokens = self.draft_model(
-                            self.input_ids[: self.n_tokens + len(tokens)]
-                        )
-                        tokens.extend(
-                            draft_tokens.astype(int)[
-                                : self._n_ctx - self.n_tokens - len(tokens)
-                            ]
-                        )
         except KeyboardInterrupt:
             # Ctrl+C can arrive while a logits accessor synchronizes queued
             # decode work. Discard partial state instead of attempting rollback.
@@ -4784,8 +4763,7 @@ prompt: The prompt to generate text from.
             # Chat Format Params
             chat_format=self.chat_format,
             chat_handler=self.chat_handler,
-            # Speculative Decidng
-            draft_model=self.draft_model,
+            # Speculative Decoding
             speculative=self.speculative_config,
             # KV cache quantization
             type_k=self.context_params.type_k,
@@ -4796,8 +4774,11 @@ prompt: The prompt to generate text from.
         )
 
     def __setstate__(self, state):
+        state = state.copy()
+        # Pre-0.4.12 pickles included this key even without a callback.
+        if state.get("draft_model") is None:
+            state.pop("draft_model", None)
         if "embedding" in state:
-            state = state.copy()
             legacy_embeddings = state.pop("embedding")
             state.setdefault("embeddings", legacy_embeddings)
         self.__init__(**state)
