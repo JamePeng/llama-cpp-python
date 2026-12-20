@@ -613,19 +613,6 @@ class Llama:
         if self.context_params.n_seq_max > llama_cpp_lib.LLAMA_MAX_SEQ:
             raise RuntimeError(f"n_seq_max must be <= {llama_cpp_lib.LLAMA_MAX_SEQ}")
 
-        if (
-            isinstance(speculative, SpecConfig)
-            and speculative.enabled()
-            and self.n_batch > 0
-        ):
-            required_total, required_per_seq = speculative_output_limits(
-                self.n_batch,
-                max(1, self.n_seq_max),
-                speculative.max_draft_tokens(),
-            )
-            self.n_outputs_max = required_total
-            self.n_outputs_max_per_seq = required_per_seq
-
         self.context_params.n_rs_seq = max(self.n_rs_seq, 0)
         self.context_params.n_outputs_max = max(self.n_outputs_max, 0)
         self.context_params.n_outputs_max_per_seq = max(self.n_outputs_max_per_seq, 0)
@@ -819,16 +806,17 @@ class Llama:
                 self._require_model_operation("logits")
             self._decision_model.configure_context(self)
 
-        # n_ctx=0 resolves n_batch only after model metadata is available, so
-        # derive the speculative output limits again at this point.
+        # Resolve output capacity after n_ctx=0 has determined the actual batch size.
         if isinstance(speculative, SpecConfig) and speculative.enabled():
-            required_total, required_per_seq = speculative_output_limits(
-                self.n_batch,
-                max(1, self.n_seq_max),
-                speculative.max_draft_tokens(),
-            )
-            self.n_outputs_max = required_total
-            self.n_outputs_max_per_seq = required_per_seq
+            if self._logits_all or embeddings:
+                # Prefill can request every row, even for a short proposal.
+                self.n_outputs_max = self.n_outputs_max_per_seq = self.n_batch
+            else:
+                self.n_outputs_max, self.n_outputs_max_per_seq = speculative_output_limits(
+                    self.n_batch,
+                    max(1, self.n_seq_max),
+                    speculative.max_draft_tokens(),
+                )
             if speculative.spec_type.is_draft():
                 auto_snapshots = min(
                     speculative.draft_n_max,
@@ -836,8 +824,8 @@ class Llama:
                 )
                 self.n_rs_seq = max(self.n_rs_seq, auto_snapshots)
             self.context_params.n_rs_seq = self.n_rs_seq
-            self.context_params.n_outputs_max = required_total
-            self.context_params.n_outputs_max_per_seq = required_per_seq
+            self.context_params.n_outputs_max = self.n_outputs_max
+            self.context_params.n_outputs_max_per_seq = self.n_outputs_max_per_seq
 
         self._ctx = self._stack.enter_context(
             contextlib.closing(
