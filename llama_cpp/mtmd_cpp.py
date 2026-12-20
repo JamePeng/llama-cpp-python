@@ -1057,6 +1057,13 @@ def mtmd_batch_free(batch: mtmd_batch_p, /):
     ...
 
 
+# MTMD_API void mtmd_batch_clear(mtmd_batch * batch);
+@ctypes_function_mtmd("mtmd_batch_clear", [mtmd_batch_p_ctypes], None, required=False)
+def mtmd_batch_clear(batch: mtmd_batch_p, /) -> None:
+    """Reset the batch for reuse without freeing its input chunks."""
+    ...
+
+
 # // only media chunks are allowed, text chunks will be rejected
 # // returns 0 on success
 # // returns 1 on generic error
@@ -1118,6 +1125,32 @@ def mtmd_batch_get_output_embd(
     chunk: mtmd_input_chunk_p,
     /,
 ) -> POINTER(c_float):  # type: ignore
+    """Borrow host embeddings until the batch is modified or freed."""
+    ...
+
+
+# MTMD_API int32_t mtmd_batch_transfer_output(mtmd_batch * batch,
+#                                             const mtmd_input_chunk * chunk,
+#                                             struct llama_batch_ext * dst,
+#                                             llama_seq_id seq_id, llama_pos pos,
+#                                             int32_t offset, int32_t n_tokens);
+@ctypes_function_mtmd(
+    "mtmd_batch_transfer_output",
+    [
+        mtmd_batch_p_ctypes, mtmd_input_chunk_p_ctypes, llama_cpp_lib.llama_batch_ext_p_ctypes,
+        llama_cpp_lib.llama_seq_id, llama_cpp_lib.llama_pos, c_int32, c_int32,
+    ],
+    c_int32,
+    required=False,
+)
+def mtmd_batch_transfer_output(
+    batch: mtmd_batch_p, chunk: mtmd_input_chunk_p, dst: llama_cpp_lib.llama_batch_ext_p,
+    seq_id: int, pos: int, offset: int, n_tokens: int, /,
+) -> int:
+    """Append encoded rows with positions. pos is the chunk start even for a nonzero offset.
+
+    Return the first destination index or a negative error without changing dst.
+    """
     ...
 
 
@@ -2111,9 +2144,9 @@ def mtmd_helper_image_get_decoder_pos(
 
 
 # // helper function that automatically:
-# // 1. run llama_decode() on text chunks
-# // 2. run mtmd_encode_chunk() on image chunks, then mtmd_get_output_embd() and then llama_decode()
-# // if any of the mtmd_encode_chunk() or llama_decode() calls return non-zero, stop and forward the error
+# // 1. decode text chunks
+# // 2. encode media chunks, then decode the embeddings
+# // if any encode or decode call returns non-zero, stop and forward the error
 # // otherwise, returns 0 on success
 # // this function is NOT thread-safe
 # MTMD_API int32_t mtmd_helper_eval_chunks(mtmd_context * ctx,
@@ -2147,13 +2180,7 @@ def mtmd_helper_eval_chunks(
     new_n_past: POINTER(c_int32), # type: ignore
     /,
 ) -> c_int32:
-    """
-    helper function that automatically:
-    1. run llama_decode() on text chunks
-    2. run mtmd_encode() on image chunks, then mtmd_get_output_embd() and then llama_decode()
-    if any of the mtmd_encode() or llama_decode() calls return non-zero, stop and forward the error
-    otherwise, returns 0 on success
-    """
+    """Evaluate text and media chunks in order, returning the first error or zero."""
     ...
 
 
@@ -2219,6 +2246,43 @@ mtmd_helper_post_decode_callback = CFUNCTYPE(
     POINTER(mtmd_helper_embd_batch),
     c_void_p,
 )
+
+# typedef int32_t (*mtmd_helper_post_decode_range_callback)(int32_t offset, int32_t n_tokens, void * user_data);
+mtmd_helper_post_decode_range_callback = CFUNCTYPE(c_int32, c_int32, c_int32, c_void_p)
+
+
+# MTMD_API int32_t mtmd_helper_decode_batch_chunk(mtmd_context * ctx,
+#                                                 struct llama_context * lctx,
+#                                                 const mtmd_input_chunk * chunk,
+#                                                 mtmd_batch * batch,
+#                                                 llama_pos n_past, llama_seq_id seq_id,
+#                                                 int32_t n_batch, llama_pos * new_n_past,
+#                                                 mtmd_helper_post_decode_range_callback callback,
+#                                                 void * user_data);
+@ctypes_function_mtmd(
+    "mtmd_helper_decode_batch_chunk",
+    [
+        mtmd_context_p_ctypes, llama_cpp_lib.llama_context_p_ctypes,
+        mtmd_input_chunk_p_ctypes, mtmd_batch_p_ctypes,
+        llama_cpp_lib.llama_pos, llama_cpp_lib.llama_seq_id, c_int32, POINTER(llama_cpp_lib.llama_pos),
+        mtmd_helper_post_decode_range_callback, c_void_p,
+    ],
+    c_int32,
+    required=False,
+)
+def mtmd_helper_decode_batch_chunk(
+    ctx: mtmd_context_p, lctx: llama_cpp_lib.llama_context_p,
+    chunk: mtmd_input_chunk_p, batch: mtmd_batch_p,
+    n_past: int, seq_id: int, n_batch: int, new_n_past: POINTER(c_int32),  # type: ignore
+    callback: mtmd_helper_post_decode_range_callback, user_data: Optional[c_void_p], /,
+) -> int:
+    """Decode an encoded chunk and report each decoded range relative to the chunk.
+
+    Pass mtmd_helper_post_decode_range_callback() to disable callbacks.
+    A nonzero callback result stops decoding and is returned to the caller.
+    """
+    ...
+
 
 # // helper function to decode an image whose embeddings have already been calculated
 # // this helper will handle batching and pre/post decoding setup (for ex. gemma 3 requires non-causal attention)
