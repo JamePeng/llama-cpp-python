@@ -274,13 +274,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--ngram-min-hits",
         type=int,
         default=1,
-        help="Minimum matching histories required for an n-gram proposal.",
+        help="Minimum stored observations per key before K4V voting. Ignored in K mode.",
     )
     parser.add_argument(
         "--ngram-max-entries",
         type=int,
         default=4,
-        help="Maximum K4V continuations per key (default: 4, matching llama.cpp).",
+        help="Maximum positions (K) or continuations (K4V) stored per key (default: 4).",
     )
     parser.add_argument(
         "--ctx-checkpoints",
