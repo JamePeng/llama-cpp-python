@@ -191,13 +191,14 @@ class ModelSettings(BaseSettings):
         description="The model repo id to use for the HuggingFace tokenizer model.",
     )
     # Speculative Decoding
-    draft_model: Optional[str] = Field(
+    draft_model: Optional[Literal["ngram-map-k"]] = Field(
         default=None,
-        description="Method to use for speculative decoding. One of (prompt-lookup-decoding).",
+        description="Use ngram-map-k for stateful lookup with a fixed three-token key.",
     )
     draft_model_num_pred_tokens: int = Field(
         default=10,
-        description="Number of tokens to predict using the draft model.",
+        ge=1,
+        description="Maximum number of tokens proposed by ngram-map-k.",
     )
     # MoE Expert Cache
     moe_cache_size: int = Field(
