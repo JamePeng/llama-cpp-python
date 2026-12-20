@@ -3431,7 +3431,7 @@ class LlamaSamplingContext:
         self._cur_p = None
         self.sampler_chain = None
         self.grammar_sampler = None
-        self.reasoning_budget_sampler = None
+        self.reasoning_budget_sampler: Optional[ReasoningBudgetSampler] = None
         self._logits_view = None
         self._logits_ptr_addr = None
         self._single_token = None
@@ -3439,9 +3439,6 @@ class LlamaSamplingContext:
 
         self.vocab = llama_cpp.llama_model_get_vocab(model.model)
         self.n_vocab = model.n_vocab()
-
-        lparams = llama_cpp.llama_sampler_chain_default_params()
-        lparams.no_perf = params.no_perf
 
         # Llama resolves -1 against its runtime context before reaching here.
         # Standalone internal callers only have the model's training capacity.
@@ -3457,10 +3454,6 @@ class LlamaSamplingContext:
             )
         self.prev = deque(maxlen=max(self.params.n_prev, 32))
 
-        # Reusable numpy logits view
-        self._logits_view = None
-        self._logits_ptr_addr = None
-
         self._single_token = llama_cpp.llama_token_data()
         self._single_array = llama_cpp.llama_token_data_array(
             data=ctypes.pointer(self._single_token),
@@ -3468,9 +3461,6 @@ class LlamaSamplingContext:
             selected=-1,
             sorted=False,
         )
-
-        # Active Python reasoning-budget sampler for this sampling context.
-        self.reasoning_budget_sampler: Optional[ReasoningBudgetSampler] = None
 
         # Sampler chain
         if _existing_sampler:
@@ -3690,7 +3680,7 @@ class LlamaSamplingContext:
     def accept(self, token: int, accept_grammar: bool):
         """
         Accepts a token into the sampler state.
-        MUST be called after sampling to update repetition penalties, grammar state, etc.
+        Call after sample() only. sample_and_accept() already updates sampler state.
 
         Args:
             token: The token ID selected.
@@ -3699,6 +3689,30 @@ class LlamaSamplingContext:
             self.grammar_sampler.accept(token)
         self.sampler_chain.accept(token)
         self.prev.append(token)
+
+    def sample_and_accept(
+        self,
+        ctx: LlamaContext,
+        idx: int = -1,
+        *,
+        logits: Optional[npt.NDArray[np.single]] = None,
+    ) -> int:
+        """Sample one generation output and advance the sampler exactly once."""
+        if (
+            logits is None
+            and self.grammar_sampler is None
+            and not self.params.custom_samplers
+            and self.params.reasoning_budget < 0
+            and not ctx._sampler_refs
+        ):
+            # llama_sampler_sample reuses the chain's candidates and accepts
+            # the token internally. Only the Python history remains to update.
+            token = self.sampler_chain.sample(ctx, idx)
+            self.prev.append(token)
+        else:
+            token = self.sample(ctx, idx=idx, logits=logits)
+            self.accept(token, accept_grammar=True)
+        return token
 
     def sample(
         self,

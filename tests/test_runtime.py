@@ -520,17 +520,20 @@ def test_sampling_xtc_reuses_full_vocabulary(sampling_model):
     logits[:3] = [2.0, 1.9, 1.8]  # XTC skips the first two candidates.
     with closing(internals.LlamaSamplingContext(params, sampling_model)) as sampler:
         for offset in (0, 1):
-            token = sampler.sample(SimpleNamespace(), logits=np.roll(logits, offset))
+            token = sampler.sample_and_accept(SimpleNamespace(), logits=np.roll(logits, offset))
             assert token == offset + 2
             assert sampler._cur_p.candidates.size == 30
+        assert list(sampler.prev) == [2, 3]
 
 
 def test_sampling_backend_selected_token_skips_cpu_suppression(sampling_model):
-    context = SimpleNamespace(get_sampled_token_ith=lambda _: 31,
+    context = SimpleNamespace(_sampler_refs={0: object()}, get_sampled_token_ith=lambda _: 31,
                               get_logits_ith=Mock(side_effect=AssertionError("CPU fallback is not allowed")))
     params = internals.LlamaSamplingParams(samplers=[internals.CommonSamplerType.TOP_K])
     with closing(internals.LlamaSamplingContext(params, sampling_model)) as sampler:
-        assert sampler.sample(context) == 31
+        assert sampler.sample_and_accept(context) == 31
+        assert list(sampler.prev) == [31]
+        assert llama_cpp.llama_perf_sampler(sampler.sampler_chain.sampler).n_sample == 1
         assert sampler._cur_p is None
     context.get_logits_ith.assert_not_called()
 
@@ -2270,7 +2273,11 @@ def test_sampling_history_windows_use_runtime_context(completion_model, monkeypa
                        repeat_penalty=1.2, dry_multiplier=0.4, dry_seq_breakers=[])
         assert 0 <= model.sample(**options) < model.n_vocab()
         with closing(model.generate(tokens, **options)) as generation:
-            assert 0 <= next(generation) < model.n_vocab()
+            token = next(generation)
+            assert 0 <= token < model.n_vocab()
+            sampler = model._sampling_ctx
+            assert sampler._cur_p is None and list(sampler.prev) == [token]
+            assert llama_cpp.llama_perf_sampler(sampler.sampler_chain.sampler).n_sample == 1
         model._sampling_ctx.close()
         model._sampling_ctx = None
     assert calls == [(0, 0), (0, 0), (model.n_ctx_seq(), model.n_ctx_seq()),

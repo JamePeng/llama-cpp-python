@@ -110,7 +110,7 @@ def generation_model(model, monkeypatch):
 
     llm.eval = evaluate
     monkeypatch.setattr("llama_cpp.llama.LlamaSamplingContext", lambda *args: SimpleNamespace(
-        sample=lambda *args, **kwargs: 1, accept=lambda *args: None, close=lambda: None,
+        sample_and_accept=lambda *args, **kwargs: 1, close=lambda: None,
     ))
     return llm, native_logits
 
@@ -210,7 +210,7 @@ def test_disabled_hybrid_fast_path_refreshes_scores_for_hooks(
             data = [SimpleNamespace(id=i, logit=0.0) for i in range(3)]
             params.custom_samplers[0](SimpleNamespace(size=3, data=data))
             return max(data, key=lambda item: item.logit).id
-        return SimpleNamespace(sample=sample, accept=lambda *args: None, close=lambda: None)
+        return SimpleNamespace(sample_and_accept=sample, close=lambda: None)
 
     monkeypatch.setattr("llama_cpp.llama.LlamaSamplingContext", sampling_context)
     hooks = ({"logits_processor": processor} if hook == "processor" else

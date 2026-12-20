@@ -2701,8 +2701,9 @@ class Llama:
                         self.scores[0] = np.ctypeslib.as_array(
                             self._ctx.get_logits_ith(output_idx), shape=(self._n_vocab,),
                         )
-                    token = self._sample_output(self._sampling_ctx, sample_idx)
-                    self._sampling_ctx.accept(token, False if grammar is None else True)
+                    token = self._sampling_ctx.sample_and_accept(
+                        self._ctx, idx=output_idx, logits=self._restored_logits,
+                    )
 
                     sample_idx += 1
 
