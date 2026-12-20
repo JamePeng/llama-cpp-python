@@ -2,822 +2,542 @@
 title: Llama Speculative Decoding
 module_name: llama_cpp.llama_speculative
 source_file: llama_cpp/llama_speculative.py
-last_updated: 2026-12-19
+last_updated: 2026-12-20
 version_target: "latest"
 ---
 
 # Llama Speculative Decoding
 
+[Choose an engine](#implementation-status) · [Quick start](#recommended-entry-point) · [Types and interfaces](#data-classes-and-interfaces) · [Settings](#specconfig) · [Media and state](#limitations-and-lifecycle-notes) · [Metrics](#runtime-statistics) · [Tuning](#benchmarking-and-tuning) · [Engine API](#engine-reference)
+
 ## Overview
 
-`llama_cpp.llama_speculative` implements the Python side of the stateful
-speculative-decoding lifecycle used by `llama.cpp`. A speculative engine proposes
-one or more tokens, the target model verifies `[id_last, draft...]` in one batch,
-and the generation loop accepts the matching prefix or rolls rejected state back.
+A draft engine predicts several tokens ahead. The target checks them in
+one batch. Decoding speeds up when verifying the accepted tokens together
+saves more time than drafting and rollback cost.
 
-New code should pass a `SpecConfig` to `Llama(speculative=...)`. The old
-`Llama(draft_model=...)` callback path and `LlamaDraftModel` are deprecated
-compatibility APIs.
-
-The current engines support one sequence (`seq_id=0`). High-level MTP supports
-Qwen3.5 MTMD image chat; its lower-level `process()` also accepts embedding batches.
-N-gram engines can use an MTMD-prefilled prompt. Their history retains media IDs,
-but proposed continuations stop before the first negative media ID.
-The MTMD chat handler can also forward image batches to DFlash-family engines.
-Inkling 2 Mini uses its vision projector in all modes. The
-[image-chat example](../examples/vision/vision-inkling2.md) compares DFlash2
-and DSpark against ordinary decoding. See the [MTMD boundaries](#native-draft-positions-and-image-batches).
+| One verification step | Tokens |
+| --- | --- |
+| Draft proposes | `A B C` |
+| Target agrees through `B`, then selects `X` | `A B X` |
+| Result | Keep `A B`, discard `C` and continue from `X`. |
 
 ## Implementation Status
 
-`SpeculativeType` mirrors `common_speculative_type` from `llama.cpp`, so the enum
-contains algorithms that do not yet have Python engines.
+Choose by the files you have. Pass **one** configuration to
+`Llama(speculative=...)`. All current engines use one sequence (`seq_id=0`).
 
-| Type | Python engine | Status | Availability |
-|---|---|---|---|
-| `DRAFT_MTP` | `LlamaMTPDecoding` | Implemented for built-in and external MTP | Since `0.3.48` |
-| `DRAFT_DFLASH` | `LlamaDFlashDecoding` | Generic routing for external DFlash, DFlash2, DSpark, and LiliCorr GGUFs | Variant selection follows the checked-out native loader |
-| `DRAFT_DSPARK` | `LlamaDFlashDecoding` | Implemented for external DSpark GGUFs | Since `0.3.49` |
-| `DRAFT_DFLASH2` | `LlamaDFlashDecoding` | Explicit DFlash2 selector-head selection | Current source |
-| `DRAFT_LILICORR` | `LlamaDFlashDecoding` | Explicit LiliCorr scorer-head selection | Current source |
-| `NGRAM_MAP_K` | `LlamaNGramMapDecoding` | Implemented | Since `0.3.48` |
-| `NGRAM_MAP_K4V` | `LlamaNGramMapDecoding` | Implemented | Since `0.3.48` |
-| `DRAFT_EAGLE3` | none | Declared, not implemented | — |
-| `DRAFT_SIMPLE` | none | Declared, not implemented | — |
-| `NGRAM_SIMPLE` | none | Declared, not implemented | — |
-| `NGRAM_MOD` | none | Declared, not implemented | — |
-| `NGRAM_CACHE` | none | Declared, not implemented | — |
+| Available model or workload | `SpeculativeType` | Draft file |
+| --- | --- | --- |
+| [Built-in NextN heads](#built-in-target-mtp-heads) | `DRAFT_MTP` | Omit `draft_model_path` |
+| [Separate MTP or Gemma assistant](#external-mtp-gguf) | `DRAFT_MTP` | Matching assistant GGUF |
+| [DFlash family, automatic detection](#dflash-dflash2-and-dspark-engine) | `DRAFT_DFLASH` | Matching draft GGUF |
+| [Require a specific head](#variant-detection-and-execution) | `DRAFT_DFLASH2`, `DRAFT_DSPARK` or `DRAFT_LILICORR` | Matching draft GGUF |
+| [Repetitive text or code](#n-gram-map-engines) | `NGRAM_MAP_K` or `NGRAM_MAP_K4V` | None |
 
-Selecting an unimplemented type raises `NotImplementedError` during validation or
-engine creation. Eagle3, DFlash, and DSpark require `draft_model_path`; Eagle3
-is accepted by configuration validation but does not yet have a native Python
-engine.
-
-### Version availability
-
-- `0.3.48` introduced the stateful, text-only MTP path for both target-internal
-  NextN heads and compatible external MTP GGUFs. The K and K4V n-gram engines
-  were also available in this release.
-- `0.3.49` introduced external DFlash, DFlash2, and DSpark support
-  through `LlamaDFlashDecoding`. DFlash2 uses `DRAFT_DFLASH` and is detected
-  from the sidecar's selector metadata. This functionality was not part of the
-  `0.3.48` release.
-- `0.4.4-preview` introduced LiliCorr support through `LlamaDFlashDecoding`,
-  using `DRAFT_DFLASH` and automatic detection of `lilicorr.candidate_topk`.
+**Using images?** Start with [Qwen MTP](../examples/vision/vision-qwen.md#mtp-image-chat)
+or [Inkling 2 Mini with DFlash2 or DSpark](../examples/vision/vision-inkling2.md).
+Both workflows need a compatible projector.
 
 ## Recommended Entry Point
 
+This example uses a target GGUF with built-in MTP heads. For another engine,
+replace `config` with one of the configurations below and use its matching target.
+
 ```python
+from contextlib import closing
+
 from llama_cpp import Llama
 from llama_cpp.llama_speculative import SpecConfig, SpeculativeType
 
-llm = Llama(
-    model_path="path/to/model-with-mtp.gguf",
+config = SpecConfig(spec_type=SpeculativeType.DRAFT_MTP, draft_n_max=2)
+
+with closing(Llama(
+    model_path="path/to/target-with-mtp.gguf",
     n_ctx=4096,
     n_batch=512,
     n_gpu_layers="all",
-    speculative=SpecConfig(
-        spec_type=SpeculativeType.DRAFT_MTP,
-        draft_n_max=2,
-        draft_p_min=0.0,
-    ),
-)
+    speculative=config,
+)) as llm:
+    result = llm.create_completion(
+        "Write a Python function to merge two sorted lists.\n",
+        temperature=0.7,
+        seed=17,
+        max_tokens=256,
+    )
+    print(result["choices"][0]["text"])
+    stats = llm.last_speculative_stats
+    print("Accepted / verified:", stats["accepted"], "/", stats["verified"])
+    print("Output tokens/s:", stats["generation_tokens_per_second"])
 ```
 
-`Llama` validates the configuration, reserves enough target output rows for the
-verification batch, creates the correct engine, and closes owned draft resources
-with the target model.
+**Establish a baseline.** Load a second instance with `speculative=None`
+after closing the first. Compare wall time for the same prompt, sampling
+settings and stopping rule. Record the actual output length in both runs.
+High acceptance alone does not guarantee a faster reply.
 
-Do not pass both `draft_model` and `speculative`; `Llama` rejects that combination.
+### Calling the high-level API
 
-## `SpeculativeType`
+Pass `speculative` when creating `Llama`. Use `None` or `SpecConfig()` to
+disable drafting. With an enabled config, `Llama` sizes the output buffers,
+creates the engine and handles verification and rollback.
 
-```python
-class SpeculativeType(enum.IntEnum):
-    ...
-```
+| Call | Input | Result |
+| --- | --- | --- |
+| `llm.create_completion(prompt)` | Text or a list of token IDs | Completion dictionary. Read `result["choices"][0]["text"]`. |
+| `llm(prompt)` | Text | Same response format. Set `max_tokens` explicitly when comparing these calls. |
+| `llm.create_chat_completion(messages=...)` | Chat messages | Chat completion dictionary. Read `result["choices"][0]["message"]`. |
+| [`llm.generate(tokens)`](../core/Llama.md#generate) | Token IDs | Generator of token IDs. Handle [EOG](#stopping-at-eog) and close on early exit. |
 
-Useful helpers include:
+The completion APIs return iterators of chunks with `stream=True`.
+Use `temperature` for completions and `temp` for `generate()`.
+Finish or close the stream before reading [`llm.last_speculative_stats`](#runtime-statistics).
 
-| Method | Description |
-|---|---|
-| `is_draft()` | True for model-backed draft-family types. |
-| `is_ngram()` | True for n-gram-family types. |
-| `is_eagle3()` | True only for `DRAFT_EAGLE3`. |
-| `is_mtp()` | True only for `DRAFT_MTP`. |
-| `is_dflash()` | True only for `DRAFT_DFLASH`. |
-| `is_dspark()` | True only for `DRAFT_DSPARK`. |
-| `is_dflash2()` | True only for `DRAFT_DFLASH2`. |
-| `is_lilicorr()` | True only for `DRAFT_LILICORR`. |
-| `is_dflash_family()` | True for the four DFlash-family configuration types. |
-| `is_none()` | True only for `NONE`. |
-| `to_str()` | Returns the `llama.cpp`-style name, such as `draft-mtp`. |
-| `from_str(value)` | Parses canonical names and aliases such as `mtp`, `ngram-k`, and `ngram-k4v`. |
+## Data classes and interfaces
 
-## `SpecConfig`
+Import the following types from `llama_cpp.llama_speculative`.
+For most applications, choose a `SpeculativeType` and put it in a
+`SpecConfig`. The configuration describes **what to load**. The engine
+tracks **what the target has verified** for the current request.
 
-The enum follows the current vendor order: DFlash2 and LiliCorr are 6 and 7,
-the n-gram types move to 8 through 12, and `COUNT` is 13. Persist canonical names
-such as `ngram-map-k` rather than numeric IDs; older saved integers are not
-automatically migrated. `from_str()` also accepts `dflash2` and `lilicorr`.
+| Type | Kind | Role |
+| --- | --- | --- |
+| [`SpeculativeType`](#speculativetype) | `IntEnum` | Selects the algorithm in `config.spec_type`. |
+| [`SpecConfig`](#specconfig) | Dataclass | Stores loading options, proposal limits and n-gram settings. |
+| [`LlamaSpecEngine`](#llamaspecengine) | Abstract base class | Defines how `Llama` asks for proposals and reports verification results. |
+| [`LlamaNGramMapDecoding`](#direct-construction) | Concrete engine | Indexes verified token history for K or K4V lookup. |
+| [`LlamaMTPDecoding`](#mtp-engine) | Concrete engine | Uses target hidden states with built-in heads or an external assistant. |
+| [`LlamaDFlashDecoding`](#dflash-dflash2-and-dspark-engine) | Concrete engine | Uses selected target features with DFlash, DFlash2, DSpark or LiliCorr. |
+| [`LlamaDraftModel`](#llamadraftmodel) | Legacy callback interface | Accepts token history through the separate `draft_model=` argument. |
 
-```python
-@dataclass
-class SpecConfig:
-    ...
-```
+The two model-backed engines share the private
+[`_LlamaModelDraftEngine`](#_llamamodeldraftengine) base. For a custom
+algorithm, implement `LlamaSpecEngine` directly.
 
-`SpecConfig` mirrors the relevant `llama.cpp --spec-*` settings and contains
-additional Python-engine settings.
+### What does `Llama` store?
 
-### Common draft settings
+| Constructor argument | `llm.speculative_config` | `llm.speculative` |
+| --- | --- | --- |
+| `speculative=None` | `None` | `None` |
+| `speculative=SpecConfig()` | The disabled config | `None` |
+| `speculative=config` with an enabled type | The supplied config | An engine created by the [factory](#engine-factories) |
+| `speculative=engine` | `None` | The supplied engine |
 
-| Field | Default | Description |
-|---|---:|---|
-| `spec_type` | `NONE` | Selected speculative algorithm. |
-| `draft_n_max` | `3` | Maximum proposed tokens for draft-family engines. |
-| `draft_n_min` | `0` | Discard a proposal shorter than this value. |
-| `draft_p_split` | `0.1` | Reserved split probability matching `llama.cpp`. |
-| `draft_p_min` | `0.0` | MTP/DFlash token-probability threshold, DFlash2 selector-transition threshold, or DSpark predicted acceptance-confidence threshold. |
-| `draft_model_path` | `None` | External draft GGUF. Omit it for built-in target MTP heads. |
-| `draft_model_shards` | `None` | Additional draft GGUF shards, including a compatible external PLE table. Requires `draft_model_path`; supply a sequence of paths, not a comma-separated string. |
-| `draft_backend_sampling` | `True` | Use compact backend candidates instead of full vocabulary rows for MTP, DFlash v1, and DSpark where supported. DFlash2 and LiliCorr use their selector lattices and leave this request inactive. |
-
-### External draft runtime settings
-
-| Field | Default | Description |
-|---|---:|---|
-| `draft_n_gpu_layers` | `"auto"` | Draft offload setting: integer, `"auto"`, or `"all"`. |
-| `draft_n_threads` | `None` | Draft generation thread count. |
-| `draft_n_threads_batch` | `None` | Draft prompt/batch thread count. When omitted, it follows `draft_n_threads` if that field is set; otherwise it inherits the target default. |
-| `draft_n_ubatch` | `0` | Physical draft micro-batch size; `0` inherits the target setting. Mirrors `--spec-draft-n-ubatch`. |
-| `draft_cpu_moe` | `False` | Keep all draft MoE expert tensors on CPU. |
-| `draft_n_cpu_moe` | `0` | Keep the first N draft MoE layers on CPU. |
-| `draft_devices` | `[]` | Ordered backend device names for the draft model. |
-| `draft_tensor_buft_overrides` | `None` | Native tensor buffer-type overrides retained for the lifetime of the external draft model. |
-| `draft_type_k`, `draft_type_v` | `None` | Optional draft KV-cache data types. |
-| `draft_model_kwargs` | `{}` | Additional native draft model parameters. |
-
-The draft context inherits the target context's logical batch capacity and uses
-`draft_n_ubatch` when nonzero. Engines may increase capacity to fit their noise
-block. `draft_model_kwargs` configures model loading, so it cannot override the
-draft context's `n_ubatch`. The target's extra shards are supplied separately via
-[`Llama(model_shards=...)`](../core/Llama.md#loading-additional-gguf-shards).
-
-Python draft engines use greedy proposals and target-token matching. Upstream
-probabilistic rejection sampling and synthetic-acceptance benchmarking controls
-are not currently exposed by `SpecConfig`.
-
-Draft proposals use greedy candidate selection. `draft_backend_sampling`
-controls where candidates are processed; it does not enable upstream
-probabilistic drafting or rejection sampling with a proposal distribution.
-Target verification still uses the application's configured sampling settings.
-
-### N-gram settings
-
-| Field | Default | Description |
-|---|---:|---|
-| `ngram_size_n` | `12` | Number of verified tokens in the lookup key. |
-| `ngram_size_m` | `48` | Maximum continuation length. This is independent of `draft_n_max`. |
-| `ngram_min_hits` | `1` | Minimum cached continuations required by K4V. |
-| `ngram_max_entries_per_key` | `None` | Optional Python cache cap. K4V resolves `None` to 4. |
-
-`max_draft_tokens()` resolves the active algorithm's real verification length:
-draft-family engines use `draft_n_max`, while K and K4V use `ngram_size_m`.
-The resulting length must not exceed `Llama.n_batch - 1` because `id_last` and
-all draft tokens must remain in one verification batch. With `ctx_checkpoints=0`
-on a hybrid target, its native recurrent rollback window also caps this length.
-
-Other configuration helpers are `enabled()`, which tests for a non-`NONE`
-algorithm; `resolved_draft_n_gpu_layers()`, which maps `"auto"` and `"all"` to
-their native values; and `validate()`, which checks implementation status,
-ranges, and required sidecar paths before model loading.
-
-`ngram_mod_n_match`, `ngram_mod_n_max`, `ngram_mod_n_min`,
-`lookup_cache_dynamic`, and `lookup_cache_static` are retained for alignment
-with the corresponding `llama.cpp` algorithm families. Their Python engines are
-not implemented, so these fields are not currently actionable.
-
-## `speculative_output_limits()`
-
-```python
-total_outputs, outputs_per_sequence = speculative_output_limits(
-    n_batch, n_parallel, n_draft
-)
-```
-
-This public helper mirrors `common_speculative_get_output_limits()` from
-`llama.cpp`. It reserves at most `1 + n_draft` target outputs per sequence for
-the complete `[id_last, draft...]` verification block, capped by `n_batch`, and
-then caps the combined capacity for all configured sequences. `Llama` uses the
-result while constructing its target context; callers normally do not need to
-invoke it themselves. Non-positive `n_batch` or `n_parallel` values raise
-`ValueError`.
-
-## `LlamaSpecEngine`
-
-```python
-class LlamaSpecEngine(abc.ABC):
-    ...
-```
-
-This is the public base interface for stateful engines. Applications normally
-provide `SpecConfig` instead of constructing or driving an engine directly.
-
-| Method | Generation-loop role |
-|---|---|
-| `begin(prompt_tokens, seq_id=0)` | Initialize request state after the prompt prefix is decoded. |
-| `process(batch, seq_id=0)` | Consume target tokens and hidden rows after target decode has completed and synchronized. |
-| `draft(input_ids, n_past, id_last, n_max, seq_id=0)` | Return only continuation tokens, never `id_last`. |
-| `accept(n_accepted, seq_id=0)` | Commit acceptance feedback for the last proposal. |
-| `checkpoint(seq_id=0)` | Capture opaque draft-side state before verification. |
-| `take_verification_checkpoint(seq_id=0)` | Reuse a draft-time checkpoint when possible. |
-| `restore(checkpoint, seq_id=0)` | Restore rejected draft-side state. |
-| `reset_checkpoint_stats()` | Reset per-request checkpoint counters and accumulated durations. |
-| `can_follow_target_native_rollback()` | Report whether the engine can realign its own state after target native rollback. This does not test target snapshot capacity. |
-| `rollback_verified(checkpoint, n_accepted, seq_id=0)` | Keep the sampled token and accepted prefix after native target rollback. |
-| `truncate(position, seq_id=0)` | Remove state at and after an absolute position. |
-| `clear()` | Clear request state but keep reusable model resources. |
-| `close()` | Release owned resources. Calls are expected to be idempotent. |
-| `checkpoint_stats()` | Return per-request capture and restore metrics. |
-
-The target model and target context always remain owned by `Llama`.
-
-## `_LlamaModelDraftEngine`
-
-```python
-class _LlamaModelDraftEngine(LlamaSpecEngine):
-    ...
-```
-
-This private base class contains the native plumbing shared by
-`LlamaMTPDecoding` and `LlamaDFlashDecoding`. It is an implementation extension
-point, not a public engine that applications should instantiate. It deliberately
-does not define graph inputs, draft layout, checkpoint semantics, or acceptance
-state; concrete engines continue to implement those algorithm-specific parts.
-
-Its shared responsibilities are:
-
-| Helper area | Responsibility |
-|---|---|
-| Model compatibility | Check vocabulary type, enabled BOS/EOS behavior, vocabulary-size tolerance, shared token text, and close a rejected sidecar safely. |
-| Model parameters | Apply draft GPU layers, devices, CPU MoE placement, tensor buffer overrides, arbitrary model parameter overrides, and the algorithm-specific `load_mtp` flag. |
-| Context parameters | Copy target defaults while forcing `embeddings=False` and unspecified pooling, then apply draft threads and KV types. |
-| Candidate selection | Prefer backend top-k candidate buffers; fall back to selecting from the top ten entries of the full CPU logits row. |
-| Native buffers | Copy transient ctypes embedding rows into owned NumPy arrays before another graph execution invalidates their pointers. |
-| Lifecycle | Retain ctypes arrays, detach sampling, then close batches, draft context, sampler, and an engine-owned model in a shutdown-safe, idempotent order. |
-
-To add another model-backed algorithm, subclass `_LlamaModelDraftEngine`, call
-`_init_model_draft_engine()` before allocating native resources, load and
-validate an external sidecar with `_load_draft_model()` when needed, derive its
-context from `_build_draft_context_params()`, and enable backend sampling only
-after `draft_context` exists. The subclass must still implement the
-`LlamaSpecEngine` request hooks and call `_close_draft_resources()` from an
-idempotent `close()`.
-
-`clear()` synchronizes draft work before clearing KV and resetting the backend
-sampler. If sampler detachment fails during close, its owner remains alive
-through native context destruction, which synchronizes pending work. Cleanup
-attempts every remaining resource before reporting an error. Sampler setup and
-MTP initialization failures also release partially initialized resources.
-
-Ownership is intentionally asymmetric: the target model and context are always
-borrowed from `Llama`; every concrete engine owns its draft context and batches;
-an external draft model is engine-owned, while built-in MTP borrows the target
-model containing its NextN heads.
-
-Ordinary decoding and target verification merge the target vocabulary's
-`tokenizer.ggml.suppress_tokens` with user logit biases in the sampling chain.
-Suppressed IDs receive `-inf` before top-k/top-p filtering, and user biases are
-applied once. Reasoning-budget forcing preserves the forced token's existing
-score and masks other tokens, so it cannot override suppression or grammar masks.
-MTP CPU drafting reads the list from its draft model (the target
-model for internal heads, or the external sidecar) and masks those IDs before
-top-k selection and probability normalization. Backend-selected tokens bypass
-the CPU chain, as in the native sampler. DFlash2 and LiliCorr lattice traversal
-does not add this CPU filter; target verification still uses the target list.
+After generation, [`llm.last_speculative_stats`](#runtime-statistics)
+is a separate dictionary of request metrics. A draft checkpoint is an
+opaque engine-owned handle. Neither belongs to `SpecConfig`.
 
 ## MTP Engine
 
-`LlamaMTPDecoding` orchestrates the native NextN/MTP graph while participating in
-the same `LlamaSpecEngine` lifecycle.
-
-The built-in and external MTP paths have been tested with the Qwen3.5,
-Qwen3.6, and Qwen3.8 model families. External MTP has also been tested with
-[Qwen4-35B-A3B](../../../examples/vision_qwen4/README.md) and with a
-`gemma4` target paired with a compatible `gemma4-assistant` GGUF. Other model
-families may work when their GGUF tensors are compatible, but they have not yet
-been validated.
-
-The engine reads target hidden-state rows and advances a dedicated MTP
-context. It uses native recurrent snapshots when the draft context provides
-enough slots and a partial on-device checkpoint otherwise. The engine reuses
-the draft checkpoint for target verification.
-Partial hybrid checkpoints restore recurrent state without restoring attention
-KV, so the engine also removes the draft's KV suffix after device restoration.
-Backend sampling avoids copying a full vocabulary-sized logits row to Python
-when the backend exposes compact candidate buffers. This is especially
-important for large vocabularies.
-
-### Lifecycle
-
-1. **Initialize:** borrow the target model for built-in heads or load an
-   external MTP sidecar, create an MTP context linked through `ctx_other`, and
-   enable target/draft NextN hidden outputs. `begin()` warns about incomplete
-   non-shared draft prompt coverage; shared-KV assistants use target memory.
-2. **Process:** after each synchronized target decode, `process()` copies the
-   target NextN rows and advances the draft context. Shared-memory assistants
-   such as `gemma4-assistant` skip the ordinary catch-up decode.
-3. **Draft:** `draft()` checkpoints the draft context, predicts up to
-   `draft_n_max` continuation tokens from `id_last` and the pending hidden row,
-   then restores the speculative branch. That same checkpoint is retained for
-   the upcoming target verification.
-4. **Verify and commit:** the target verifies `[id_last, draft...]`. `accept()`
-   advances the pending hidden row after a fully handled step; rejection uses
-   `rollback_verified()` or `restore()` to discard the rejected suffix while
-   retaining the sampled token and accepted prefix.
-5. **Reset or close:** `clear()` removes request-local memory and sampler state;
-   `close()` additionally releases the draft batch/context, sampler, and an
-   engine-owned external sidecar model.
-
-Shared-KV assistants enable masked target NextN output so Gemma4 can prune
-unselected prompt rows before its shared layers. Output-free prompt batches
-leave the pending hidden row unchanged and clear temporary verification rows.
-Sparse prefill retains the selected final row using its original batch index;
-verification batches that select every token retain all rows for acceptance and
-rollback. Non-shared MTP contexts request unmasked hidden output for catch-up on
-every target row.
-
-### Device hidden-state transfer
-
-With compatible native symbols and backends, non-shared, single-head MTP keeps
-target NextN rows in a device buffer. Catch-up batches reference original target
-batch indices through `state_rows`; only the pending hidden row is copied to the
-host. The reserved row at `target_context.n_batch()` carries the previous pending
-state for sequence 0. Acceptance fetches the retained row when needed; fallback
-replay copies the accepted prefix before restoring the draft context.
-
-Shared-KV assistants such as Gemma4 and chained NextN heads retain the host path.
-Backends that reject device state rows fall back to host capture. The state-row
-functions are required public C APIs in the current native build; older
-libraries without them cannot be imported. Set `LLAMA_MTP_DEV=0` before
-constructing `Llama` to force host capture.
-Closing the engine destroys its draft readers before releasing the target's
-device buffer.
-
-For manual processing, `LlamaContext.get_embeddings_nextn_rows(row0, n_rows)`
-returns an owned float32 matrix and `set_embeddings_nextn_rows(row0, rows)`
-uploads one. Configure capture with `set_embeddings_nextn_dev(True)` and attach
-the source with `draft_context.set_ctx_state_src(target_context)`; both return
-whether the native path is usable. While device capture is enabled, ordinary
-`get_embeddings_nextn()` / `_ith()` host buffers are not updated. Borrowed device
-rows must be consumed before the next target decode.
-
-### Lower-level embedding processing
-
-`process_tokens()` receives the tokens, positions, and requested output rows
-from a successful target submission. The existing `process()` hook also accepts
-a decoded legacy `llama_batch`. MTMD passes borrowed embedding rows directly to
-the MTP engine. Embedding rows use the target's `n_embd_inp()`, and the separate
-NextN states use `n_embd_nextn()` on both host and device. For example,
-Qwen4-35B-A3B has 2,048 floats per output embedding and 8,192 per NextN state.
-For non-shared contexts, the first row carries the pending state from the
-preceding batch. Each subsequent row carries the previous target row's state.
-This handoff continues across text and embedding batches.
-
-Scalar positions are retained. For M-RoPE and IM-RoPE, all four position planes
-are converted from native section-major storage to entry-major coordinates for
-`LlamaBatchExt`. The temporal coordinate remains the cache position used by
-catch-up and rollback. Explicit positions and sequence `0` are required.
-Empty batches and batches with both or neither legacy input pointers are ignored.
-
-The embedding catch-up builder is created on first use and reused. Input
-features and hidden states are submitted separately through `add_embeddings(...,
-states=...)`, or device `state_rows` when enabled. Host-mode non-shared contexts
-fetch dense NextN rows once per target batch.
-Verification records own the media features and coordinates needed for replay.
-If accepted and rejected image rows share a cache position, rollback restores
-the checkpoint and replays the retained prefix instead of truncating by position.
-Temporary builder rows are released after catch-up; `clear()` and `close()`
-release retained media data.
-
-Call `process()` immediately after every successful target decode, before its
-outputs are replaced. This engine support does not connect the MTMD chat
-handler's native prefill callbacks or enable multimodal high-level generation.
+`LlamaMTPDecoding` creates a dedicated draft context in both modes.
+Choose the mode with `draft_model_path` when constructing `SpecConfig`.
 
 ### Built-in target MTP heads
 
-```python
-llm = Llama(
-    model_path="path/to/model-with-mtp.gguf",
-    n_batch=512,
-    n_gpu_layers="all",
-    speculative=SpecConfig(
-        spec_type=SpeculativeType.DRAFT_MTP,
-        draft_n_max=2,
-        draft_p_min=0.0,
-    ),
-)
-```
-
-When `draft_model_path` is absent, `Llama` automatically enables target MTP
-tensor loading. The draft context uses the target model's NextN heads.
+Use the [example above](#recommended-entry-point) for built-in heads.
+Omitting `draft_model_path` enables MTP tensor loading on the target.
+Start with a short proposal and check how often the target accepts later
+positions before increasing `draft_n_max`.
 
 ### External MTP GGUF
 
 ```python
-llm = Llama(
-    model_path="path/to/target.gguf",
-    n_batch=512,
-    n_gpu_layers="all",
-    speculative=SpecConfig(
-        spec_type=SpeculativeType.DRAFT_MTP,
-        draft_model_path="path/to/mtp.gguf",
-        draft_n_max=2,
-        draft_n_gpu_layers="all",
-        draft_backend_sampling=True,
-    ),
+config = SpecConfig(
+    spec_type=SpeculativeType.DRAFT_MTP,
+    draft_model_path="path/to/assistant.gguf",
+    draft_n_max=2,
+    draft_n_gpu_layers="all",
 )
 ```
 
-The engine owns a separate external model and draft context. Initialization
-verifies vocabulary type, vocabulary size/token compatibility, and matching
-`n_embd_nextn()` widths before creating the draft context.
-Multiple NextN heads are chained only when the model exposes more than one head
-and its memory is not shared with the target. Shared-memory assistants execute
-their layers through their native graph instead.
+The target and assistant must have compatible vocabularies and matching
+`n_embd_nextn()` widths. Gemma 4 detects shared KV automatically. For
+[Qwen4](../../../examples/vision_qwen4/README.md), supply any target PLE
+shards through `Llama(model_shards=...)` and draft shards through
+`SpecConfig(draft_model_shards=...)`.
 
-The `gemma4-assistant` architecture is a special external-MTP case: its context
-is linked to the `gemma4` target through `ctx_other`, it consumes target hidden
-states and target token embeddings, and its attention memory shares selected
-target KV layers. `LlamaMTPDecoding` detects this shared-memory relationship and
-automatically skips ordinary draft-context catch-up while using the same target
-position for successive draft proposals. No architecture-specific user option
-is required beyond supplying the compatible assistant GGUF. With a matching
-multimodal projector, the same shared-KV path can consume MTMD-prefilled media
-through `process_media()`; available media types depend on the projector and
-native MTMD backend.
-
-For Qwen3.8 27B, testing so far suggests `draft_n_max=2` as the best starting
-point. This is not a universal optimum: GPU, backend, quantization, prompt,
-sampling settings, and whether MTP is built in or external can change the
-result. Run `examples.benchmark.benchmark_speculative` in the intended
-deployment environment and choose the fastest stable value.
-
-Larger `draft_n_max` values increase the verification batch and rollback
-exposure and are only useful when later-position acceptance remains high.
-
-## DFlash, DFlash2, and DSpark Engine
-
-`LlamaDFlashDecoding` implements the DFlash-family block-diffusion paths. It
-extracts the target layers requested by the draft GGUF, runs the draft encoder,
-injects the fused rows into the draft KV cache, and decodes the complete
-non-causal mask block in one call. DFlash2 adds selector candidate and transition
-outputs; DSpark uses the same cache and block path with its additional Markov
-and confidence heads.
-
-### Variant detection and execution
-
-The engine queries `llama_model_dflash_variant()` after loading the sidecar.
-This reports the native loader's selected head rather than inferring a variant
-from selector width or LiliCorr metadata. `DRAFT_DFLASH` accepts any DFlash-family
-head, including DSpark, and selects the corresponding execution path. Explicit
-`DRAFT_DSPARK`, `DRAFT_DFLASH2`, and `DRAFT_LILICORR` configurations must match
-the loaded head; mismatches and non-DFlash drafts raise `ValueError` before
-creating the draft context. Owned draft resources are released on failure.
-
-`resolved_type` reports the actual execution type without changing the caller's
-`SpecConfig`. DFlash2's selector width remains fixed by the GGUF and is not a
-runtime tuning parameter. LiliCorr retains the draft encoder's projected target
-features and passes the preceding position's projection as a separate hidden
-state on every noise token. LiliCorr always decodes the full trained
-`dflash.block_size`, even when `draft_n_max` is smaller, then reads at most
-`draft_n_max` candidate transitions. Its projection cache follows checkpoints,
-accepted-prefix recovery, and request resets. Missing anchor features raise an
-error instead of reusing a projection from another position.
-
-The resolved variant controls the draft output path:
-
-| Variant | NextN output | Candidate selection | `draft_backend_sampling` |
-|---|---|---|---|
-| DFlash v1 | Masked rows | Top token from vocabulary logits | Supported |
-| DFlash2 | Unmasked rows | Packed selector lattice | Not activated |
-| LiliCorr | Unmasked rows | Packed candidate/transition lattice | Not activated |
-| DSpark | Masked rows | Markov/confidence output | Supported where applicable |
-| Inkling 2 DSpark | Unmasked rows | Context-conditioned Markov/confidence output | Supported where applicable |
-
-The Inkling 2 DSpark sidecar declares `dflash.has_markov_context`. After each injection,
-the engine retains the projected NextN rows near the current position. The
-noise batch carries the previous position's row as its anchor state and zero
-state on the remaining rows. Drafting resumes once the anchor state is available.
-Context rows follow checkpoint restore and accepted-prefix rollback.
-
-For each DFlash2 or LiliCorr position, the packed output contains `K` candidate token IDs
-and `K x K` transition scores. The engine starts from predecessor index zero,
-selects the strongest transition for that predecessor, emits the corresponding
-candidate ID, and carries the selected index into the next row. When
-`draft_p_min > 0`, the selected transition is normalized across that row's `K`
-scores and drafting stops before a transition below the threshold.
+<details>
+<summary>How MTP passes hidden states between the target and draft</summary>
 
 ### Lifecycle
 
-1. **Initialize:** load and validate the external sidecar, read its target-layer,
-   block, selector, RoPE, and attention metadata, create injection/noise batches,
-   enable selected target input taps, and configure the resolved variant's
-   output mode.
-2. **Process prompt and begin:** each synchronized text decode calls
-   `process_tokens()`, which passes the configured target-layer rows through device
-   references or host copies to the fused encoder/KV-injection draft decode.
-   After prompt evaluation, `begin()` verifies that this processing populated
-   the complete draft prompt;
-   later target decodes continue through the same path.
-3. **Draft:** `draft()` captures a native or partial on-device checkpoint,
-   decodes one anchor-plus-mask block, applies DFlash token probability,
-   DFlash2 selector-transition probability, or DSpark confidence filtering,
-   restores the transient noise branch, and retains the checkpoint for
-   verification.
-4. **Verify and commit:** the target verifies `[id_last, draft...]`. `accept()`
-   clears temporary feature-row bookkeeping; rejection either removes the draft
-   suffix natively or restores the checkpoint and replays only the sampled
-   token plus accepted target features.
-5. **Reset or close:** `clear()` empties request-local cache and sampler state;
-   `close()` releases both batches, the draft context, sampler, and
-   external sidecar model, then disables device feature capture on the target.
+After each synchronized target decode, MTP feeds each token and the
+previous token's hidden state to the draft context. The first token uses
+the pending state from the preceding batch. Gemma 4's shared-KV assistant
+skips this catch-up step and keeps the selected target rows.
 
-All variants currently require an external draft GGUF:
+The draft restores its temporary branch before verification. On rejection,
+both contexts keep the anchor and the accepted prefix.
+
+### Device hidden-state transfer
+
+Single-head MTP can read compatible device rows directly. Shared KV,
+chained heads and unsupported backends use host transfer. Set
+`LLAMA_MTP_DEV=0` before loading to force the host path.
+
+Device capture leaves `get_embeddings_nextn()` and `get_embeddings_nextn_ith()`
+unchanged. For an owned copy, use `get_embeddings_nextn_rows(row0, n_rows)`.
+Consume borrowed rows before the next target decode.
+
+### Lower-level embedding processing
+
+Use `n_embd_inp()` for media inputs and `n_embd_nextn()` for hidden states.
+On Qwen4-35B-A3B, `n_embd_out()` is 2,048 while a NextN row holds 8,192
+floats. Preserve all four position planes for M-RoPE inputs.
+
+</details>
+
+## DFlash, DFlash2, and DSpark Engine
+
+`LlamaDFlashDecoding` needs a separate draft GGUF. All four variants
+share this class. The draft file determines the head in automatic mode.
 
 ```python
-llm = Llama(
-    model_path="path/to/target.gguf",
-    n_ctx=8192,
-    n_batch=512,
-    n_gpu_layers="all",
-    speculative=SpecConfig(
-        # DRAFT_DFLASH automatically selects the loaded DFlash-family head.
-        spec_type=SpeculativeType.DRAFT_DFLASH,  # or an explicit DRAFT_DFLASH2/DRAFT_DSPARK/DRAFT_LILICORR
-        draft_model_path="path/to/dflash-dflash2-or-dspark.gguf",
-        draft_n_max=7,
-        draft_p_min=0.0,
-        draft_n_gpu_layers="all",
-        # Used by DFlash v1/DSpark; remains inactive for DFlash2.
-        draft_backend_sampling=True,
-    ),
+config = SpecConfig(
+    spec_type=SpeculativeType.DRAFT_DFLASH,
+    draft_model_path="path/to/draft.gguf",
+    draft_n_max=7,
+    draft_p_min=0.0,
+    draft_n_gpu_layers="all",
 )
 ```
 
-Testing covers compatible Qwen3.6 DFlash and Qwen3.8 DSpark target/draft pairs.
-DFlash2 has been validated with `Qwen3.8-27B-Q5_K_M.gguf` and the compatible
-`Qwen3.8-27B-DFlash2-Q8_0.gguf` sidecar. Short greedy comparisons matched the
-ordinary decoder's output tokens, and selector drafting, verification,
-acceptance, and native rollback all completed successfully. Other GGUF pairs
-may work when their vocabulary, target-layer metadata, selector layout, and
-embedding dimensions are compatible, but they have not yet been validated.
-LiliCorr has regression coverage for block layout, lattice selection, projected
-feature ownership, and rollback. End-to-end model tests require
-`LLAMA_TEST_LILICORR_MODEL` and `LLAMA_TEST_LILICORR_DRAFT`.
-The `NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB.gguf` target and matching
-`NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-LiLiCorr.gguf` sidecar passed real-model
-tests on an RTX 5090. These checks cover full eight-token noise blocks,
-per-call draft caps, verification and rollback, interrupted streaming and retry,
-and lattice parity with direct native C API state-batch submission.
+### Variant detection and execution
 
-The requested minimum and maximum draft lengths are clamped to the GGUF's
-`dflash.block_size`.
-DFlash, DFlash2, and LiliCorr can produce at most `block_size - 1` tokens. DSpark can
-produce `block_size` tokens when `dflash.sample_from_anchor=true`; otherwise it
-also uses `block_size - 1`. For DFlash, `draft_p_min` filters the selected
-top-token probability. For DFlash2, it filters the selected transition
-probability within the current predecessor row. For DSpark, it filters the
-model's predicted acceptance confidence.
-DFlash, DFlash2, and DSpark use the configured, trained-clamped draft length
-for the noise block; LiliCorr always uses the full trained block.
-A smaller per-call `n_max` caps the returned prefix after probability filtering
-and the resolved `draft_n_min` check; it does not reduce the decoded mask block.
-For example, a complete three-token proposal satisfying `draft_n_min=3` can
-return one token when the call specifies `n_max=1`. This preserves the full
-non-causal block's predictions and matches the native driver's filtering order.
-When a DSpark sidecar declares `dflash.has_confidence_head=false`, probability
-filtering requires `draft_p_min=0`.
+`DRAFT_DFLASH` detects the variant from the GGUF. Inspect
+`llm.speculative.resolved_type` after loading. An explicit variant such as
+`DRAFT_DFLASH2` raises `ValueError` if the file contains a different head.
 
-DFlash v1 and DSpark read `tokenizer.ggml.suppress_tokens` from the draft
-vocabulary. CPU candidate selection masks these IDs before top-k selection
-and probability normalization; compact backend candidates are also filtered
-when selected on the CPU. Native output buffers are preserved. If suppression
-leaves no finite candidate, drafting raises an error and restores its checkpoint.
-When compact logits are available, probabilities are recomputed from the
-masked logits instead of renormalizing rounded backend probabilities. A token
-already selected by the backend bypasses CPU filtering, matching the native
-sampler's fast path. Suppression never expands a compact candidate pool back
-to the full vocabulary.
+| Loaded head | `draft_p_min` filters | Maximum proposal |
+| --- | --- | --- |
+| DFlash v1 | Top-token probability | Block size − 1 |
+| DFlash2 or LiliCorr | Selected transition probability | Block size − 1 |
+| DSpark | Predicted acceptance confidence | Block size − 1, or the full block when sampling from the anchor |
 
-The engine keeps verification blocks atomic and checks every draft-memory
-removal. Transformer drafts and recurrent/hybrid drafts with enough native
-snapshot slots use suffix removal; other recurrent/hybrid drafts use a partial
-on-device checkpoint plus accepted-prefix replay. A failed native removal is a
-fatal state-alignment error rather than a runtime fallback trigger.
+Start with `draft_p_min=0`. DSpark requires zero if the draft lacks a
+confidence head. DFlash2 and LiliCorr select tokens from a transition
+table, so `draft_backend_sampling` has no effect on their selection.
 
-When an older DFlash draft lacks RoPE sections, llama.cpp can supply them
-while creating the draft context for an M-RoPE target. Python reads the
-resolved draft RoPE type after context creation. Both host and device
-feature injection use `[text, text, text, 0]` for M-RoPE and IM-RoPE,
-and a single position otherwise.
+[DFlash2 walkthrough](../examples/dflash2-speculative-decoding.md) · [DSpark example](../examples/speculative-decoding.md#run-a-dspark-sidecar)
+
+<details>
+<summary>How the draft reads target features and when it uses the device</summary>
+
+### Lifecycle
+
+The draft encodes target features into its KV cache and predicts a block
+in one non-causal pass. The trained limit caps `draft_n_max` and
+`draft_n_min`. The engine filters by confidence, discards short proposals,
+then applies the per-call `n_max` limit. This last cap can shorten the
+returned prefix without reducing the work of decoding the block.
+
+- **DFlash2 and LiliCorr** select the strongest transition from the previous
+  candidate index, starting at zero. The threshold applies to that row's
+  normalized transition probabilities.
+- **LiliCorr** always decodes the full trained block. Every noise token
+  receives the preceding position's projected feature.
+- **Inkling 2 DSpark** with `dflash.has_markov_context` uses the preceding
+  projected state only at the anchor. The other noise rows get zero state.
 
 ### Target feature selection
 
-The draft GGUF selects the target layers. IDs range from `0` through
-`target_model.n_layer()` inclusive. The last ID selects the input to the
-output head, used by models such as Nemotron DFlash.
-
-The engine reads `dflash.target_feature_tap` automatically
-for both host and device transfer.
-
-| Draft metadata | Features captured from the target |
-| --- | --- |
-| `layer_input` or missing key | Layer inputs, preserving the behavior of older drafts. |
-| `attn_input` | Inputs to the attention block, as requested by some Qwen4 DFlash2 drafts. |
-
-An unknown value or a target that cannot provide the requested attention
-inputs raises `ValueError` during initialization. Use a compatible draft
-and target pair. Switching transfer paths cannot change the required inputs.
-
-The engine submits rows in draft `n_ubatch` chunks, preserving their target
-batch indices. The draft graph combines encoding and KV injection in one decode.
+The draft selects layers from `0` through `target_model.n_layer()` inclusive.
+The last index selects the input to the output head. Missing
+`dflash.target_feature_tap` defaults to `layer_input`. Some Qwen4 drafts
+request `attn_input`. Unknown taps or unavailable attention inputs raise
+`ValueError` during loading.
 
 ### Device feature transfer
 
-The current source can keep captured target-layer features in a native device
-buffer and submit row references to the draft context. This avoids downloading,
-concatenating, and uploading the target features in Python. Applications using
-`Llama(speculative=...)` do not need to construct those references themselves.
+With `verbose=True`, check for `target_features=device` or
+`target_features=host`. Device transfer requires increasing layer IDs,
+a backend that can read [device feature rows](LlamaBatch.md#device-feature-rows)
+and native draft rollback without feature replay. LiliCorr uses host
+transfer. Set `LLAMA_DFLASH_DEV=0` before loading to
+[compare the host path](../examples/speculative-decoding.md#compare-host-and-device-feature-transfer).
 
-The engine selects this path during construction when all of the following hold:
-
-- The loaded native library provides `llama_set_embeddings_layer_inp_dev`,
-  `llama_supports_embd_row`, and `llama_batch_ext_add_embd_row`.
-- Target layer IDs are strictly increasing, matching the buffer's layer order.
-- The draft backend can read the target feature buffer. Device placement alone
-  does not guarantee this; unsupported placements fall back to host copies.
-- The draft uses native suffix rollback without accepted-feature replay.
-- The sidecar is DFlash, DFlash2, or DSpark. LiliCorr retains its host projection
-  path because it needs projected anchor features.
-
-`LLAMA_DFLASH_DEV` defaults to `1`. Set it to `0` before constructing `Llama`
-to force host copies; set it to `1` or leave it unset to allow device transfer.
-Changing the environment after construction does not switch an existing engine.
-With `verbose=True`, startup output includes `target_features=device` or
-`target_features=host`.
-
-An unreadable device buffer, unordered taps, or a draft rollback path requiring
-replay select host copies. The device-feature functions are public C APIs in
-the current native build. Host mode still uses
-the configured model devices and fused draft graph. Feature transfer is separate
-from whether checkpoints store recurrent tensors on the device.
-
-Device rows borrow the target's latest captured batch. They are consumed before
-another target decode replaces that buffer, and the draft is closed before the
-buffer is released. For manual submission and ownership rules, see
-[device feature rows](LlamaBatch.md#device-feature-rows).
+</details>
 
 ## N-gram Map Engines
 
-`LlamaNGramMapDecoding` incrementally indexes verified token history and does not
-load a draft model.
+Use verified token history when the prompt or output repeats. No draft
+weights are required.
+
+```python
+config = SpecConfig(
+    spec_type=SpeculativeType.NGRAM_MAP_K,
+    ngram_size_n=8,   # match the last eight tokens
+    ngram_size_m=16,  # propose up to sixteen more
+)
+```
 
 ### K mode
 
-`NGRAM_MAP_K` stores `n-gram key -> historical positions`. It drafts from the
-latest valid match and stores acceptance feedback so a previously rejected
-continuation is shortened on later attempts. In this mode, `ngram_min_hits` is
-not used as a confidence gate, matching the current `llama.cpp` K behavior.
+`NGRAM_MAP_K` follows the latest valid match and shortens previously
+rejected continuations. It keeps all matching positions unless capped.
+`ngram_min_hits` has no effect in this mode.
 
-K mode retains all matching positions unless `ngram_max_entries_per_key` is set.
-It generally has the highest recall and can benefit from long `M` values on
-highly repetitive content.
+### Server configuration
+
+```bash
+python -m llama_cpp.server --model target.gguf \
+  --draft_model ngram-map-k --draft_model_num_pred_tokens 10
+```
+
+The server accepts `ngram-map-k` and uses a fixed three-token key.
+`--draft_model_num_pred_tokens` sets `ngram_size_m` and defaults to 10.
+Omit `--draft_model` to disable speculative decoding.
 
 ### K4V mode
 
-`NGRAM_MAP_K4V` stores `n-gram key -> fixed-size continuation values`. It:
+`NGRAM_MAP_K4V` keeps the last four complete continuations per key by
+default. `ngram_min_hits` counts **all observations for that key**.
+The most frequent continuation must then occur at least twice as often
+as all alternatives combined. With `ngram_min_hits=3`, `A, A, B` qualifies
+and `A, B, C` does not.
 
-1. keeps at most four recent continuations per key by default, matching
-   `COMMON_NGRAM_MAX_VALUES` in `llama.cpp`;
-2. chooses the most frequent continuation;
-3. skips drafting unless the strongest continuation is at least twice as
-   frequent as all alternatives combined; and
-4. applies `ngram_min_hits` and previous acceptance feedback.
-
-K4V is more selective and uses more token storage per key. Shorter continuation
-lengths may work better because only complete M-token values are indexed.
+Keep `ngram_min_hits` at or below the per-key cap. If complete matches
+are rare, try a shorter `ngram_size_m`.
 
 ### Direct construction
 
-Direct construction is useful for custom engines and tests:
+<details>
+<summary>Compare constructor defaults with the SpecConfig factory</summary>
 
-```python
-from llama_cpp.llama_speculative import (
-    LlamaNGramMapDecoding,
-    SpeculativeType,
-)
+`LlamaNGramMapDecoding` implements `LlamaSpecEngine` directly. Construct it
+without a target context or use the [factory example](#create_spec_engineconfig).
 
-engine = LlamaNGramMapDecoding(
-    ngram_size=8,
-    num_pred_tokens=16,
-    spec_type=SpeculativeType.NGRAM_MAP_K4V,
-    min_hits=1,
-    max_entries_per_key=4,
-    sync_check_tokens=16,
-)
-```
+| Constructor argument | Direct default | Corresponding `SpecConfig` field |
+| --- | --- | --- |
+| `ngram_size` | `3` | `ngram_size_n` (12) |
+| `num_pred_tokens` | `10` | `ngram_size_m` (48) |
+| `spec_type` | `NGRAM_MAP_K` | Select `NGRAM_MAP_K` or `NGRAM_MAP_K4V` explicitly. |
+| `min_hits` | `2` | `ngram_min_hits` (1), used only by K4V |
+| `max_entries_per_key` | `None` | `ngram_max_entries_per_key` |
+| `sync_check_tokens` | `16` | Direct construction only. Controls how much recent history to compare when detecting an append. |
 
-The old string `mode="k"` / `mode="k4v"` argument is not supported. Pass the
-corresponding `SpeculativeType` enum.
+</details>
 
 ### Hybrid and recurrent targets
 
-Transformer targets can usually discard rejected verification rows with native
-KV removal. Hybrid or recurrent targets need checkpoint-backed rollback for
-n-gram speculation:
+Keep `ctx_checkpoints > 0` for n-grams. Model-backed engines can use
+`ctx_checkpoints=0` only when the target has native recurrent rollback
+slots and the draft can follow its rollback. Otherwise generation raises
+`RuntimeError`. See [hybrid checkpoints](../features/caching.md#hybrid-checkpoints-and-cache-misses).
+
+## `SpeculativeType`
+
+`SpecConfig.spec_type` expects a `SpeculativeType` enum member. Convert
+string input with `SpeculativeType.from_str("mtp")`, which returns
+`SpeculativeType.DRAFT_MTP`. Unknown names raise `ValueError`.
+Save `spec_type.to_str()` (for example, `"draft-mtp"`) instead of a numeric ID.
+
+`is_draft()`, `is_ngram()` and `is_dflash_family()` classify an enum value.
+`is_dflash()` matches only `DRAFT_DFLASH`. Family membership does not
+guarantee implementation. `DRAFT_SIMPLE`, `DRAFT_EAGLE3`, `NGRAM_SIMPLE`,
+`NGRAM_MOD` and `NGRAM_CACHE` have no Python engine. `COUNT` is a sentinel.
+
+## `SpecConfig`
+
+`SpecConfig` is a mutable Python dataclass. Its constructor accepts all
+fields below as keyword arguments. `SpecConfig()` defaults to `NONE`.
+Each instance gets its own `draft_devices` list and `draft_model_kwargs`
+dictionary.
+
+Set the fields before constructing `Llama`. Changing the config later
+does not resize native buffers or rebuild the engine. To compare settings,
+create a new config and reload the model.
+
+<details>
+<summary>Reuse a configuration with a different draft length</summary>
 
 ```python
-llm = Llama(
-    model_path="path/to/hybrid-model.gguf",
-    speculative=SpecConfig(
-        spec_type=SpeculativeType.NGRAM_MAP_K,
-        ngram_size_n=8,
-        ngram_size_m=16,
-    ),
-    ctx_checkpoints=16,
-    checkpoint_on_device=True,
-)
+from dataclasses import replace
+from llama_cpp.llama_speculative import SpecConfig, SpeculativeType
+
+config = SpecConfig(spec_type=SpeculativeType.DRAFT_MTP, draft_n_max=2)
+longer = replace(config, draft_n_max=4)
+longer.validate()
+assert config.max_draft_tokens() == 2
+assert longer.max_draft_tokens() == 4
 ```
 
-On-device checkpoints avoid copying recurrent tensor payloads through host
-memory. Checkpoint count and timing are exposed in `last_speculative_stats`.
+`replace()` makes a shallow copy. Pass new lists or dictionaries when
+changing device placement or model overrides between runs.
 
-MTP can use `ctx_checkpoints=0` when the target has native recurrent rollback
-slots and the engine can follow target rollback. Draft rollback can still use
-device checkpoints and replay. See [Hybrid checkpoint limits](../features/caching.md#hybrid-checkpoints-and-cache-misses).
+</details>
 
-## Engine Factories
+**Leave room for the anchor.** The target verifies one sampled token
+plus the proposal in a single batch. To use the full configured length,
+allow `n_batch >= 1 + config.max_draft_tokens()`. Python caps proposals
+at `n_batch - 1` and, on hybrid targets without checkpoints, at the
+available native rollback slots. N-grams use `ngram_size_m` for length.
 
-### `create_spec_engine(config)`
+| Method | Return value and use |
+| --- | --- |
+| `config.enabled()` | `bool` indicating whether `spec_type` differs from `NONE`. |
+| `config.validate()` | `None` on success. Invalid settings can raise `ValueError` and unsupported types can raise `NotImplementedError`. `Llama` calls it before loading. |
+| `config.max_draft_tokens()` | Configured proposal limit as an integer, excluding the anchor. Runtime limits may reduce it. |
+| `config.resolved_draft_n_gpu_layers()` | Native integer for draft offload. Maps `"auto"` to `-1` and `"all"` to `-2`. |
 
-Creates token-history-only engines that do not require initialized native model
-resources. It currently creates K and K4V n-gram engines.
+Validation does not open the GGUF or check model compatibility. For
+example, `DRAFT_EAGLE3` with a path passes configuration validation but
+the native engine factory raises `NotImplementedError`.
 
-### `create_native_spec_engine(...)`
+### Common draft settings
 
-Creates engines that need an initialized target model/context. It currently
-creates MTP, DFlash, and DSpark engines and may own an external draft
-model/context. The word `native` describes those resource dependencies; the
-lifecycle orchestration is still implemented in Python.
+| Field | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `spec_type` | `SpeculativeType` | `NONE` | [Engine selection](#implementation-status) |
+| `draft_model_path` | `Optional[str]` | `None` | External GGUF. Required for the DFlash family. |
+| `draft_model_shards` | `Optional[Sequence[str]]` | `None` | Extra draft paths, including PLE. Requires `draft_model_path`. |
+| `draft_n_max` | `int` | `3` | Positive proposal limit for model-backed engines. |
+| `draft_n_min` | `int` | `0` | Discard shorter proposals. Range from zero through `draft_n_max`. |
+| `draft_p_min` | `float` | `0.0` | MTP probability or [head-specific threshold](#variant-detection-and-execution) in `[0, 1]`. |
+| `draft_backend_sampling` | `bool` | `True` | Request backend candidate selection for MTP, DFlash v1 and DSpark where supported. |
 
-Most callers should not invoke either factory directly. `Llama` selects the
-correct one from `SpecConfig`.
+Model-backed drafts choose candidates greedily. The target still uses
+your sampling settings.
+
+### External draft runtime settings
+
+<details>
+<summary>Device placement, CPU threads, KV cache and buffer overrides</summary>
+
+Model loading fields apply when the engine loads a separate GGUF.
+Built-in MTP shares the target's model weights.
+
+| Field | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `draft_n_gpu_layers` | `Union[int, Literal["auto", "all"]]` | `"auto"` | GPU offload for the draft model. |
+| `draft_devices` | `list[str]` | `[]` | Ordered backend device names. |
+| `draft_cpu_moe` | `bool` | `False` | Place all expert weights on the CPU. Takes precedence over the layer count. |
+| `draft_n_cpu_moe` | `int` | `0` | Place expert weights from the first N layers on the CPU. |
+| `draft_tensor_buft_overrides` | `Optional[list[Any]]` | `None` | Tensor placement overrides with `pattern` and `buft` attributes. |
+| `draft_model_kwargs` | `dict` | `{}` | Native model parameter overrides applied last. Unknown names raise `ValueError`. |
+
+Draft context fields also apply to built-in MTP. The draft inherits
+the target's logical batch capacity. DFlash-family engines may raise
+both batch limits to fit a complete prediction block.
+
+| Field | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `draft_n_threads` | `Optional[int]` | `None` | Single-token CPU work. Also sets the batch count unless overridden. |
+| `draft_n_threads_batch` | `Optional[int]` | `None` | [Multi-token CPU work](#hybrid-cpus-and-speculative-decoding). |
+| `draft_n_ubatch` | `int` | `0` | Physical microbatch size. Zero inherits the target setting. |
+| `draft_type_k` | `Optional[int]` | `None` | Key cache element type. Inherits the target setting by default. |
+| `draft_type_v` | `Optional[int]` | `None` | Value cache element type. Inherits the target setting by default. |
+
+</details>
+
+### N-gram settings
+
+| Field | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `ngram_size_n` | `int` | `12` | Number of tokens in the lookup key. |
+| `ngram_size_m` | `int` | `48` | Maximum continuation length. |
+| `ngram_min_hits` | `int` | `1` | Minimum observations per key for K4V. |
+| `ngram_max_entries_per_key` | `Optional[int]` | `None` | Per-key cap. Defaults to unlimited for K and four for K4V. |
+
+<details>
+<summary>Compatibility fields with no active Python decoding path</summary>
+
+| Field | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `draft_p_split` | `float` | `0.1` | Reserved split probability. Current drafts follow a single path. |
+| `ngram_mod_n_match` | `int` | `24` | Match length for `NGRAM_MOD`. |
+| `ngram_mod_n_max` | `int` | `64` | Maximum proposal length for `NGRAM_MOD`. |
+| `ngram_mod_n_min` | `int` | `48` | Minimum proposal length for `NGRAM_MOD`. |
+| `lookup_cache_dynamic` | `Optional[str]` | `None` | Dynamic cache path for `NGRAM_CACHE`. |
+| `lookup_cache_static` | `Optional[str]` | `None` | Static cache path for `NGRAM_CACHE`. |
+
+`NGRAM_MOD` and `NGRAM_CACHE` fail validation. These fields have no
+effect on K or K4V.
+
+</details>
+
+## Limitations and Lifecycle Notes
+
+### Native draft positions and image batches
+
+The complete media prompt must fit the context. Target positions must agree
+with the Python token cursor before drafting.
+
+| Engine | Handling of MTMD-prefilled media |
+| --- | --- |
+| MTP | Forwards embedding positions and right-shifted target states. |
+| DFlash family | Injects advancing positions and skips multi-row batches pinned to one position. Inkling 2 DSpark also retains anchor state. |
+| N-gram | Retains negative media IDs in history and stops proposals before those IDs. |
+
+### Prefix-cache reuse and `reset`
+
+| Situation | What to pass |
+| --- | --- |
+| New speculative text request | `reset=True` and the full prompt. The target and draft restart together. |
+| Low-level continuation of the same live stream | `reset=False` and only new suffix tokens. No prefix matching occurs. |
+| After `load_state()` | `reset=True` and the full text prompt. The snapshot lacks draft state, so `reset=False` raises `RuntimeError`. |
+| MTMD prefill | Let the chat handler manage the handoff and preserve the evaluated prompt. |
+
+### Draft checkpoint lifetime
+
+An MTP or DFlash checkpoint belongs to the engine that captured it.
+A new capture, reset or close invalidates the previous handle.
+`save_state()` and `load_state()` raise `RuntimeError` during active
+verification. Finish or close the generator before saving or loading.
 
 ## Runtime Statistics
 
-After generation, `Llama.last_speculative_stats` contains the most recent
-request's metrics. Important keys include:
+Read `llm.last_speculative_stats` after generation finishes or the stream
+closes. With `verbose=True`, the engine also prints a summary.
 
-| Key | Meaning |
-|---|---|
-| `drafted`, `verified`, `accepted` | Proposal and verification token counts. |
-| `begin_calls`, `draft_calls`, `process_calls`, `accept_calls` | Speculative lifecycle call counts. |
-| `generated_drafts`, `accepted_drafts` | Draft-batch counts. |
-| `draft_batch_acceptance_rate` | Draft batches with at least one accepted token divided by generated draft batches. |
-| `accepted_draft_tokens` | Number of proposed draft tokens accepted by target verification. |
-| `draft_token_acceptance_rate` | Accepted draft tokens divided by proposed tokens. |
-| `mean_accepted_length` | Sampled token plus mean accepted draft prefix. |
-| `acceptance_rate_per_position` | Acceptance probability at each draft position. |
-| `begin_seconds`, `draft_seconds`, `accept_seconds` | Speculative engine lifecycle time outside target verification. |
-| `target_decode_seconds` | Host time spent submitting target decode work. |
-| `target_sync_seconds` | Time spent waiting for target decode/verification to complete. |
-| `process_seconds` | Hidden-state processing and draft-context catch-up after the target synchronization boundary. |
-| `checkpoint_captures`, `checkpoint_restores`, `checkpoint_verification_reuses` | Checkpoint operations and draft-time checkpoints reused for verification. |
-| `checkpoint_native_captures`, `checkpoint_native_restores` | Native suffix-removal checkpoint operations. |
-| `checkpoint_device_captures`, `checkpoint_device_restores` | Partial on-device state checkpoint operations. |
-| `checkpoint_native_verification_rollbacks` | Draft contexts realigned directly after target native rollback. |
-| `checkpoint_buffer_bytes` | Total serialized metadata buffer bytes allocated for on-device checkpoints. |
-| `checkpoint_capture_seconds`, `checkpoint_restore_seconds` | Checkpoint overhead. |
-| `verification_steps` | Target verification batches that contained draft tokens. |
-| `rollbacks`, `native_rollbacks`, `checkpoint_rollbacks` | Target rollback paths. |
-| `acceptance_rate` | Accepted draft tokens divided by target-verified draft tokens. |
-| `generation_tokens`, `generation_seconds`, `generation_tokens_per_second` | Delivered-token throughput from speculative-phase start through the last token, including TTFT. |
-| `time_to_first_token_seconds` | Time to first generated token. |
-| `sustained_tokens`, `sustained_seconds`, `sustained_tokens_per_second` | Throughput after the first token, excluding TTFT. |
+| What to check | Metric | Interpretation |
+| --- | --- | --- |
+| First token | `time_to_first_token_seconds` | Active time from the start of drafting to the first generated token |
+| Overall generation | `generation_tokens_per_second` | From speculative phase start through the last token, including time to first token |
+| Steady generation | `sustained_tokens_per_second` | Output after the first token, excluding its latency |
+| Verification | `acceptance_rate` | `accepted / verified` |
+| Proposal yield | `draft_token_acceptance_rate` | Accepted draft tokens divided by all proposed tokens |
+| Useful batches | `draft_batch_acceptance_rate` | Fraction of draft batches with at least one match |
+| Draft length | `acceptance_rate_per_position`, `mean_accepted_length` | Matches by position and average accepted prefix length including the anchor |
 
-`decode_tokens`, `decode_seconds`, and `decode_tokens_per_second` remain aliases
-for the corresponding generation measurements.
+Early stopping can leave proposals unverified, so the two token acceptance
+rates can differ.
 
-With `verbose=True`, the same information is printed in a multi-line summary at
-the end of `Llama.generate`.
+**Timing boundary.** For text prompts, the timer starts after the prompt
+prefix is evaluated. It includes verification of the final prompt token
+and pauses while the generator yields to the caller. For end-to-end
+throughput, divide the output count by wall time from request start
+through cleanup and synchronization.
+
+<details>
+<summary>Where did the time go?</summary>
+
+| Phase | Counters to compare |
+| --- | --- |
+| Draft generation | `draft_seconds`, `draft_calls` |
+| Target submission and waiting | `target_decode_seconds`, `target_sync_seconds` |
+| Draft catch-up after synchronization | `process_seconds` |
+| Rejection recovery | `native_rollbacks`, `checkpoint_rollbacks` |
+| Saving and restoring state | `checkpoint_capture_seconds`, `checkpoint_restore_seconds`, `checkpoint_verification_reuses` |
+
+</details>
 
 ## Benchmarking and Tuning
 
-MTP and n-gram draft lengths are independent parameters. The general benchmark
-CLI uses `--mtp-draft-tokens` for MTP and `--ngram-draft-tokens` for n-gram
-methods. DFlash, DFlash2, and DSpark use `--draft-tokens` in their dedicated
-example.
+1. **Measure the baseline.** Warm up each configuration, alternate run order
+   and keep the prompt, seed, context size and stopping rule fixed.
+2. **Tune draft length.** If late positions rarely match, shorten the
+   proposal. When raising `draft_p_min`, check whether the remaining
+   proposals actually improve throughput.
+3. **Check the output.** Compare token IDs and investigate the first
+   divergence. [Batch shapes and quantization](../features/caching.md#quantization-and-batch-shapes)
+   can change the order of nearly tied logits.
+
+<details>
+<summary>Run the comparison scripts from the repository root</summary>
+
+Replace the example paths with compatible GGUF files. The MTP command
+requires a target with built-in heads and a matching external draft.
 
 ```bash
 # Scan N={6,8,10,12} x M={8,16,32,48} for K and K4V
@@ -840,140 +560,295 @@ python -m examples.high_level_api.high_level_api_dflash_dspark_speculative \
   --draft-model dflash2.gguf \
   --draft-tokens 7 \
   --draft-p-min 0 \
-  --temperature 0 \
-  --ignore-eos
+  --temperature 0
 ```
 
-N-gram speedups are workload-sensitive. Repetitive structured output can benefit
-substantially, while low-repetition prose can be neutral or slower. Model-backed
-acceptance also depends on the target, draft tensors, sampling settings, prompt,
-and configured draft length. Measure TTFT, sustained speed, acceptance by
-position, target decode/sync time, and rollback cost together. For DFlash v1,
-DSpark, and other vocabulary-sampling engines, keep backend sampling enabled
-unless profiling shows otherwise. DFlash2 always selects from its compact
-selector lattice and therefore reports backend sampling as inactive.
+The [general benchmark](../../../examples/benchmark/benchmark_speculative.py)
+uses `--mtp-draft-tokens` and `--ngram-draft-tokens`. The dedicated
+[MTP](../../../examples/high_level_api/high_level_api_mtp_speculative.py)
+and [DFlash-family](../../../examples/high_level_api/high_level_api_dflash_dspark_speculative.py)
+scripts use `--draft-tokens`.
 
-Compare host and device feature transfer with the same prompt, draft length,
-sampling settings, and output token count. Warm each path before measuring and
-repeat or interleave measurements to reduce ordering effects. A lower
-`process_seconds` does not guarantee higher total throughput: draft computation,
-target verification, and acceptance also contribute. Raising DSpark's
-`draft_p_min` can improve the acceptance fraction while discarding useful draft
-work and slowing generation. See the [runnable comparison guide](../examples/speculative-decoding.md#compare-host-and-device-feature-transfer).
+</details>
 
-## Limitations and Lifecycle Notes
+### Interpreting sampling benchmarks
 
-### Native draft positions and image batches
+These results compare Python sampling (`33d1c69`) with native
+sample-and-accept (`e553295`). **Drafting was enabled on both paths.**
+For the speedup over ordinary decoding, see the
+[Inkling 2 Mini image benchmark](../examples/vision/vision-inkling2.md).
 
-`LlamaSpecEngine.draft_at_position(..., pos0=...)` takes the native position of
-the anchor token, independently of the token-history length. It delegates to the
-existing `draft(n_past=...)` interface, whose `n_past` keyword also denotes a
-position. Existing engine subclasses can continue implementing `draft()`.
+| Target and draft | Peak (tok/s) | Two-run rate (tok/s) | Two-run gain |
+| --- | ---: | ---: | ---: |
+| Qwen3.5-0.8B Q4_K_M · MTP | 304.40 → 322.53 | 303.82 → 318.19 | 4.73% |
+| Qwen4-35B-A3B Q8_0 + PLE · MTP | 71.55 → 72.56 | 70.67 → 71.96 | 1.83% |
+| Inkling 2 Mini AD-Q4_K · DFlash2 Q8_0 | 146.77 → 148.48 | 146.02 → 148.07 | 1.40% |
+| Inkling 2 Mini AD-Q4_K · DSpark Q8_0 | 135.77 → 164.90 | 135.63 → 159.99 | 17.96% |
+| Gemma 4 E4B BF16 · MTP Assistant BF16 | 179.79 → 183.80 | 175.13 → 180.97 | 3.34% |
 
-DFlash-family engines skip embedding batches with multiple rows pinned to the
-same position (the first and last row positions match), following llama.cpp's
-image handling. Injecting these rows can exhaust a windowed draft cache. Single
-embedding rows and batches with advancing positions still pass through normally.
+Inkling 2 Mini with DSpark gained **21.46% at peak** and **17.96% over
+both runs**. Each pair produced identical token IDs, accepted counts and
+verification counts. Two runs per path give only a limited estimate of
+variation.
 
-High-level speculative generation requires generated-token native positions
-consistent with the Python token cursor.
-It checks the next native target position against the token cursor and rejects a
-mismatch before drafting: target verification and rollback still use token-based
-positions. MTMD records media spans using the helper's returned native position.
+<details>
+<summary>Hardware, sampling settings and timing boundaries</summary>
 
-The MTMD chat handler accepts prefilled prompts for `NGRAM_MAP_K` and
-`NGRAM_MAP_K4V`. Media is evaluated by MTMD first; n-gram history and lookup keys
-retain negative media IDs, while proposals are truncated before the first such
-ID so only vocabulary tokens are drafted. MTP consumes every media sub-batch
-through a post-decode callback, preserving embedding positions and forwarding
-right-shifted target hidden states to its draft context. Qwen3.5-9B-MTP with its
-matching projector is covered by high-level image tests under native and device
-rollback modes. See the [image-chat example](../examples/vision/vision-qwen.md#mtp-image-chat).
-DFlash-family engines use the same callback to consume target-layer features.
-Media rows with advancing positions are injected into the draft cache. Pinned
-image batches follow the native skip rule above. Inkling 2 DSpark also retains
-the projected NextN state for use at the next draft anchor. The complete prompt
-must fit the context so the target and draft can be rebuilt together.
+| Measurement | Method |
+| --- | --- |
+| Peak | Faster of two timed runs per path after warm-up |
+| Two-run rate | 4,096 output tokens divided by combined elapsed time, reversing path order for the second pair |
+| Workload | Same Python cookbook prompt, 2,048 output tokens per run |
+| Sampling | `temp=0.7`, `top_p=0.9`, `repeat_penalty=1.1`, `seed=17` |
+| Runtime | RTX 5090, i7-12700KF, `n_ctx=4096`, `draft_n_max=4`, `n_cpu_moe=16` for Qwen4 |
+| Included | Prompt evaluation, generation, closing the generator and final synchronization |
+| Excluded | Model loading, tokenization and context reset |
 
-### Draft checkpoint lifetime
+</details>
 
-MTP and DFlash checkpoints belong to one engine and its current capture.
-Capturing a new checkpoint makes an older capture stale. `clear()`, `close()`,
-and a failure during restoration also invalidate the capture identity. Restoring an old
-checkpoint or one from another engine raises `RuntimeError` before native restore.
-This preliminary rejection does not invalidate the current valid capture.
-The same valid draft-time checkpoint can still be reused during verification.
-MTP's native `rollback_verified()` also validates the capture before mutating
-state. Native rollback failures invalidate it. This path keeps the accepted
-hidden row directly; accepted feature blocks are copied only when restoration
-and replay are necessary, including media rows that share a native position.
-MTP's transient checkpoint copies its boundary `pending_h` row and restores it
-with the draft context; verification rows are rebuilt on the replay path.
+### Stopping at EOG
 
-These transient checkpoints are separate from `HybridCheckpointCache` prompt
-history and from `LlamaState`. A complete target snapshot does not include draft
-hidden states, pending features, or sampler progression. See
-[state restoration](../core/Llama.md#save_state-and-load_statestate).
-After `load_state()`, speculative generation requires a fresh request with
-`reset=True` and the complete text prompt; `reset=False` raises `RuntimeError`
-because the public snapshot did not restore draft state.
+`create_completion()` stops at an end-of-generation (EOG) token by default.
+`ignore_eos=True` skips that check and leaves EOG logits unchanged. When
+using [`Llama.generate()`](../core/Llama.md#generate) directly, check
+`llama_vocab_is_eog()` for each token and close the generator on exit.
 
-### Prefix-cache reuse and `reset`
+In a separate list-merging test at `temperature=0`, Qwen4 reached EOG at
+token 463 and Gemma at 944. Forcing Gemma to continue produced 1,104 copies
+of `<turn|>`. Only 23 of the extra 4,320 verified draft tokens matched.
 
-`HybridCheckpointCache` currently saves and restores only the target context.
-Model-backed speculative engines also maintain draft-side state. For MTP this
-includes the draft context and the `pending_h` hidden-state handoff, which must
-remain at exactly the same token position as the target.
+| Gemma 4 E4B stopping rule | Output tokens including EOG | Accepted / verified drafts | Acceptance |
+| --- | ---: | ---: | ---: |
+| Stop at first EOG | 944 | 670 / 1,100 | 60.91% |
+| Continue to the fixed limit | 2,048 | 693 / 5,420 | 12.79% |
 
-`generate()` defaults to `reset=True`. Without speculative decoding, that mode
-attempts to reuse the longest matching target prefix. With a speculative engine
-enabled, the current implementation instead clears the target and engine state
-together before prompt evaluation. Restoring only the target cache without a
-matching draft checkpoint could leave the two contexts misaligned. Consequently,
-cross-request longest-prefix reuse is not currently available while speculative
-decoding is enabled through ordinary text generation. An explicit MTMD prefill
-handoff follows its own path and preserves the already evaluated prompt for
-MTP and n-gram engines. MTP media requests rebuild both contexts before prefill
-and require the complete prompt to fit without context shifting. These behaviors
-are separate from checkpoints and
-rollback inside one speculative generation.
+Report fixed-length stress tests separately from normal replies.
 
-Do not use `reset=False` as a cache-reuse workaround. It blindly appends the
-provided tokens to the existing context instead of performing prefix matching.
-It is safe only for callers that manage the low-level token stream and pass
-strictly new suffix tokens. Supporting general prefix reuse requires a coupled
-checkpoint containing both the target state and the corresponding speculative
-state.
+### Hybrid CPUs and speculative decoding
 
-* MTMD-prefilled generation supports MTP, DFlash-family, and n-gram engines
-  with compatible target models and projectors.
-* Current engines support only `seq_id=0`; parallel sequence decoding is not yet
-  supported.
-* Speculation still runs target verification. Low acceptance or expensive
-  rollback can make it slower than ordinary decoding.
-* Greedy runs can diverge from ordinary output because different verification
-  batch shapes may change rounding and the order of close logits, including with
-  quantized weights. Benchmarks report the first divergent token as a diagnostic.
-  See [quantization and batch shapes](../features/caching.md#quantization-and-batch-shapes).
-* Explicitly call `Llama.close()` in long-running applications so external draft
-  resources are released before interpreter shutdown.
+On an i7-12700KF, the calling thread sampled more slowly on an efficiency
+core (E-core) than on a performance core (P-core). Each value averages
+2,048 native draws from one synchronized logits row per model after
+warm-up. Only the calling thread was pinned. These measurements exclude
+model decoding and drafting.
+
+| Target | P-core (µs/draw) | E-core (µs/draw) |
+| --- | ---: | ---: |
+| Qwen4-35B-A3B | 194.58 | 423.32 |
+| Gemma 4 E4B | 240.16 | 459.41 |
+
+- **Target threads.** A single-token microbatch uses `n_threads`. Verifying
+  multiple tokens uses `n_threads_batch` even during generation. Compare
+  default scheduling with a P-core set before adding E-cores. Keep worker
+  counts fixed and record calling-thread affinity separately.
+- **Draft threads.** The draft inherits both target counts. Setting only
+  `draft_n_threads` changes both draft counts. Set `draft_n_threads_batch`
+  separately for multi-token work.
+- **CPU MoE.** [Tune expert placement](../core/Llama.md#cpu-moe-on-hybrid-processors)
+  for each model and machine. With `cpu_moe=False`, vary `n_cpu_moe` and
+  reload between runs. Leave VRAM for the draft and KV cache. An external
+  draft has its own `draft_cpu_moe` and `draft_n_cpu_moe`.
+
+The Qwen4 test held `n_cpu_moe=16` and both target thread counts at `8`.
+The optimal split depends on the model and hardware. Across six pairs of
+2,048-token runs, sampling saved 0.188 s while target decode took 0.149 s
+longer on average. The net saving was 0.027 s after other work. Default scheduling
+leaves the cause of the decode variation unresolved.
+
+## Engine Reference
+
+[Output sizing](#speculative_output_limits) · [Factories](#engine-factories) · [Request and rollback hooks](#llamaspecengine)
+
+For ordinary generation, pass a `SpecConfig` and let `Llama` call the hooks.
+You can also pass an initialized `LlamaSpecEngine` as `speculative`.
+In that case `llm.speculative_config` is `None`, so size the target buffers
+yourself. `llm.close()` closes the attached engine, including a custom one.
+
+### `speculative_output_limits()`
+
+`speculative_output_limits(n_batch, n_parallel, n_draft)` returns
+`(n_outputs_max, n_outputs_max_per_seq)` for the target context. Each
+sequence needs the anchor plus up to `n_draft` outputs. Both capacities
+are capped at `n_batch`. For example, `(8, 2, 4)` gives `(8, 5)`.
+Nonpositive batch or sequence counts raise `ValueError`. Negative draft
+lengths count as zero.
+
+With an enabled `SpecConfig`, `Llama` reserves the full `n_batch` when
+`logits_all=True` or `embeddings=True` because prefill can return every
+row. The server enables `logits_all` by default. With both flags off,
+`Llama` uses the smaller verification limits above.
+
+### Engine Factories
+
+#### `create_spec_engine(config)`
+
+Returns a `LlamaNGramMapDecoding` for K or K4V. A valid model-backed
+configuration raises `RuntimeError` here because it needs a target context.
+
+<details>
+<summary>Run a draft step without a GGUF</summary>
+
+```python
+from contextlib import closing
+from llama_cpp.llama_speculative import SpecConfig, SpeculativeType, create_spec_engine
+
+config = SpecConfig(
+    spec_type=SpeculativeType.NGRAM_MAP_K,
+    ngram_size_n=2,
+    ngram_size_m=2,
+)
+history = [7, 8, 9, 10, 7, 8]
+with closing(create_spec_engine(config)) as engine:
+    engine.begin(history[:-1])
+    proposal = engine.draft_at_position(history, pos0=5, id_last=8, n_max=2)
+    assert proposal.tolist() == [9, 10]
+    engine.accept(1)  # Simulate the target matching only token 9.
+    shorter = engine.draft_at_position(history, pos0=5, id_last=8, n_max=2)
+    assert shorter.tolist() == [9]
+```
+
+The anchor is `8` at position `5`. The last two tokens match the earlier
+`7, 8`, so the proposal contains only the following `9, 10`. The simulated
+feedback limits the next proposal for that key to one token.
+
+</details>
+
+#### `create_native_spec_engine(...)`
+
+Pass `config` and four required keyword arguments. `target_model` and
+`target_context` are initialized `LlamaModel` and `LlamaContext` wrappers.
+`model_params` and `context_params` are their native parameter structures.
+The optional `verbose` flag defaults to `True`.
+
+The factory returns `LlamaMTPDecoding` for MTP or
+`LlamaDFlashDecoding` for the DFlash family. Other types raise
+`NotImplementedError`. If you construct the engine yourself, close it
+before releasing the target context and model.
+
+### `LlamaSpecEngine`
+
+`LlamaSpecEngine` is an abstract base class for a single active decoding
+sequence. Subclass it to supply a custom engine. Only `draft()` is abstract.
+A stateless implementation can derive every proposal from `input_ids`.
+If the engine retains state across calls, implement the processing,
+rollback and cleanup hooks for that state.
+
+<details>
+<summary>Implement a minimal custom engine and test its return type</summary>
+
+This example predicts `10` after the token pair `7, 8`. The numbers are
+illustrative token IDs. Use IDs from the target vocabulary in an application.
+
+```python
+from typing import Sequence
+
+import numpy as np
+from numpy.typing import NDArray
+from llama_cpp.llama_speculative import LlamaSpecEngine, speculative_output_limits
+
+class PairDraft(LlamaSpecEngine):
+    def draft(
+        self, input_ids: Sequence[int], *,
+        n_past: int, id_last: int, n_max: int, seq_id: int = 0,
+    ) -> NDArray[np.intc]:
+        if n_max > 0 and len(input_ids) >= 2 and input_ids[-2] == 7 and id_last == 8:
+            return np.array([10], dtype=np.intc)
+        return np.empty(0, dtype=np.intc)
+
+engine = PairDraft()
+proposal = engine.draft_at_position([7, 8], pos0=1, id_last=8, n_max=1)
+assert proposal.dtype == np.intc and proposal.tolist() == [10]
+total, per_seq = speculative_output_limits(n_batch=512, n_parallel=1, n_draft=1)
+```
+
+To attach it, use `Llama(model_path=path, speculative=engine, n_batch=512,
+n_outputs_max=total, n_outputs_max_per_seq=per_seq)`. Here both output
+limits are two, one for the anchor and one for the proposal. For a hybrid
+target, keep `ctx_checkpoints > 0` because the base class defaults to
+`can_follow_target_native_rollback() == False`.
+
+</details>
+
+### Data passed to an engine
+
+The first text step holds back the final prompt token as the anchor.
+Built-in engines use `seq_id=0`.
+
+| Value | Type or layout | Lifetime and meaning |
+| --- | --- | --- |
+| `input_ids` | `Sequence[int]` | Verified history ending in `id_last`. Treat it as read-only and copy any tokens needed later. |
+| `pos0` / `n_past` | `int` | Native position of the anchor. Use the supplied position even when media changes the relationship to history length. |
+| Proposal | `NDArray[np.intc]` of shape `(N,)` | Return only the continuation, with `0 <= N <= n_max`. An empty array requests ordinary decoding for this step. |
+| `n_accepted` | `int` | Length of the matching proposal prefix. Excludes the anchor. |
+| `process_media(batch)` input | `mtmd_helper_embd_batch` | Borrowed `embd` rows of shape `(n_tokens, n_embd)` and `pos` planes of shape `(n_pos, n_tokens)`. Valid only during the callback. |
+
+<details>
+<summary>Request hooks, arguments and return values</summary>
+
+All hooks in this table except `process_media` accept an optional `seq_id=0`.
+Only the two drafting calls return tokens. The other hooks return `None`.
+
+| Hook | When it runs and what to pass |
+| --- | --- |
+| `process_tokens(tokens, positions, outputs)` | After each synchronized target decode, including prompt prefill. Supply one position and one Boolean output flag per token. |
+| `process(batch)` | Compatibility hook for a borrowed `llama_batch`. The default `process_tokens` forwards to an overridden `process`. Consume rows before the callback returns. |
+| `process_media(batch)` | Optional MTMD callback for borrowed media rows. Custom engines must declare `supports_predecoded_media=True` to accept prefilled prompts. |
+| `begin(prompt_tokens)` | Once before the first draft, with the already decoded prefix. Prefill callbacks can run before `begin`. |
+| `draft_at_position(input_ids, *, pos0, id_last, n_max)` | Called by `Llama`. The default implementation checks `pos0 >= 0` and forwards it as `n_past` to `draft`. |
+| `draft(input_ids, *, n_past, id_last, n_max)` | Predict a continuation using the history and anchor position. Respect the per-call limit even when the engine supports longer drafts. |
+| `accept(n_accepted)` | Report how many proposed tokens matched, excluding the anchor. Zero means the first proposal token was rejected. Hybrid recovery can handle this step directly. |
+
+</details>
+
+<details>
+<summary>Checkpoint, rejection and cleanup hooks</summary>
+
+Before verifying a nonempty proposal, `Llama` calls
+`take_verification_checkpoint(seq_id=0)`. This can reuse a draft-time
+snapshot or call `checkpoint(seq_id=0)`. The result is an opaque handle
+or `None` for a stateless engine.
+
+| Rejection path | How the engine realigns |
+| --- | --- |
+| Ordinary target | `truncate(position)` discards state starting at the first rejected position. `accept(n_accepted)` follows. |
+| Hybrid target with native rollback | After the target removes its suffix, `rollback_verified(checkpoint, n_accepted)` keeps the anchor and matching prefix. |
+| Hybrid target with checkpoint replay | `restore(checkpoint)` restores draft state. The target replays the anchor and accepted tokens through the processing hooks. |
+
+Both hybrid rejection paths skip a separate `accept()` call.
+`can_follow_target_native_rollback()` reports the engine's capability.
+The target also needs enough recurrent slots for the proposal.
+
+- `checkpoint_stats()` returns a dictionary of counts and durations.
+  `reset_checkpoint_stats()` clears those metrics for a new request.
+- `clear()` resets request state and keeps model resources for reuse.
+  `close()` releases owned resources and should tolerate repeated calls.
+
+### `_LlamaModelDraftEngine`
+
+`LlamaMTPDecoding` and `LlamaDFlashDecoding` both inherit from this private
+subclass of `LlamaSpecEngine`. It handles vocabulary checks, context
+settings, candidate selection and native cleanup. The engine owns its
+draft context, batches and any external draft model. Built-in MTP borrows
+the target model.
+
+</details>
 
 ## Deprecated APIs
 
-`LlamaDraftModel` and `Llama(draft_model=...)` remain for legacy stateless
-callbacks. They do not use the stateful engine lifecycle, native recurrent
-rollback, phase statistics, or MTP resource management. New code should use
-`SpecConfig`.
+### `LlamaDraftModel`
 
-`LlamaPromptLookupDecoding` is no longer part of this module. Use
-`NGRAM_MAP_K` or `NGRAM_MAP_K4V` instead.
+This legacy abstract interface defines a single method,
+`__call__(input_ids, /, **kwargs)`. `Llama(draft_model=callback)` passes
+a one-dimensional `np.intc` history array as a positional argument and
+expects a continuation array of the same dtype. The callback receives
+no acceptance or rollback feedback. `Llama.generate()` skips this path
+on hybrid targets.
+
+Passing both `draft_model` and `speculative` raises `ValueError`, even
+with `SpecConfig()`. Use [an n-gram engine](#n-gram-map-engines) for token lookup.
 
 ## Related Links
 
-* [Index/Home](https://github.com/JamePeng/llama-cpp-python/blob/main/docs/wiki/index.md)
-* [Llama Core](https://github.com/JamePeng/llama-cpp-python/blob/main/docs/wiki/core/Llama.md)
-* [MTP example](https://github.com/JamePeng/llama-cpp-python/blob/main/examples/high_level_api/high_level_api_mtp_speculative.py)
-* [DFlash/DFlash2/DSpark example](https://github.com/JamePeng/llama-cpp-python/blob/main/examples/high_level_api/high_level_api_dflash_dspark_speculative.py)
-* [DFlash2 walkthrough](https://github.com/JamePeng/llama-cpp-python/blob/main/docs/wiki/examples/dflash2-speculative-decoding.md)
-* [DFlash2 overview](https://inco.ai/blog/dflash2/)
-* [Speculative benchmark](https://github.com/JamePeng/llama-cpp-python/blob/main/examples/benchmark/benchmark_speculative.py)
+- [Stateful decoding examples](../examples/speculative-decoding.md) · [DFlash2 setup](../examples/dflash2-speculative-decoding.md)
+- [Llama API](../core/Llama.md) · [Batch inputs](LlamaBatch.md) · [Caching and checkpoints](../features/caching.md)
+- [Engine source](../../../llama_cpp/llama_speculative.py) · [Generation loop](../../../llama_cpp/llama.py)

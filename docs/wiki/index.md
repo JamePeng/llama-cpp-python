@@ -38,7 +38,7 @@ from your installation.
 | [Llama Embedding](modules/LlamaEmbedding.md) | Text and multimodal embedding APIs, projector configuration, output formats, and batching behavior. |
 | [Llama Batch](modules/LlamaBatch.md) | Internal batch builders, per-entry inputs, range submission, output indices, and resource ownership. |
 | [Llama Grammar](modules/LlamaGrammar.md) | Grammar definitions, built-in rules, custom roots, lazy triggers, Schema intersections, depth limits, and sampler ownership. |
-| [Llama Speculative Decoding](modules/LlamaSpeculative.md) | Stateful MTP, DFlash, DFlash2, DSpark, and n-gram engines; configuration, lifecycle, rollback, statistics, and benchmarks. |
+| [Speculative decoding](modules/LlamaSpeculative.md) | Configure MTP, DFlash, DFlash2, DSpark, LiliCorr or n-grams, manage state and measure throughput. |
 | [Logger](modules/Logger.md) | Python and native logging configuration, callbacks, levels, filtering, and output routing. |
 | [llama.cpp ctypes Bindings](modules/LlamaCppBindings.md) | Source-oriented reference for the low-level llama.cpp and ggml ctypes bindings. |
 | [MTMD ctypes Bindings](modules/MTMDCppBindings.md) | Native setup, decoding options, media metadata, resource ownership and ABI requirements. |
@@ -149,9 +149,10 @@ For grammar-constrained generation:
 
 For speculative decoding:
 
-1. [Llama Speculative Decoding](modules/LlamaSpeculative.md)
-2. [Stateful Speculative Decoding](examples/speculative-decoding.md)
-3. [DFlash2 Speculative Decoding](examples/dflash2-speculative-decoding.md)
+1. [Choose an engine and configure it](modules/LlamaSpeculative.md)
+2. [Run DSpark](examples/speculative-decoding.md) or [configure DFlash2](examples/dflash2-speculative-decoding.md)
+3. [Check media and state reuse](modules/LlamaSpeculative.md#limitations-and-lifecycle-notes)
+4. [Measure and tune performance](modules/LlamaSpeculative.md#benchmarking-and-tuning)
 
 For RPC model offloading:
 

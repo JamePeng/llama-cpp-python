@@ -3,7 +3,7 @@ title: Llama Class
 module_name: llama_cpp.llama
 source_file: llama_cpp/llama.py
 class_name: Llama
-last_updated: 2026-12-19
+last_updated: 2026-12-20
 version_target: "latest"
 ---
 
@@ -43,8 +43,8 @@ model allocation for inspection and planning rather than inference.
 | `model_shards` | `Optional[Sequence[str]]` | `None` | Extra GGUF files, including external PLE tables. The main model stays first; repeated paths are deduplicated. Native numbered-shard discovery and validation still apply. |
 | `mmproj_path` | `Optional[str]` | `None` | Optional multimodal projection GGUF. When provided, `Llama` creates a generic MTMD chat handler; it replaces an explicitly supplied `chat_handler`. Prefer passing it by keyword. |
 | `n_gpu_layers` | `Union[int, Literal["auto", "all"]]` | `"auto"` | Maximum number of model layers stored in VRAM:<br>• `auto`/`-1`: auto-selected by llama.cpp<br>• `all`/`-2`: all possible layers<br>• positive integer N: offload up to N layers<br>• `0`: disable layer offload |
-| `cpu_moe` | `bool` | `False` | Whether to keep all MoE weights on CPU |
-| `n_cpu_moe` | `int` | `0` | Number of first N MoE layers to keep on CPU (compatible with `cpu_moe`) |
+| `cpu_moe` | `bool` | `False` | Keep MoE expert weights on the CPU across all layers. Takes precedence over `n_cpu_moe`. |
+| `n_cpu_moe` | `int` | `0` | Keep expert weights in the first N model layers on the CPU. See [CPU MoE on hybrid processors](#cpu-moe-on-hybrid-processors). |
 | `split_mode` | `int` | `LLAMA_SPLIT_MODE_LAYER` | Choose [how to distribute the model across GPUs](#gpu-split-modes). |
 | `load_mode` | `int` (`llama_load_mode`) | `LLAMA_LOAD_MODE_AUTO` | How model data is loaded. `AUTO` lets llama.cpp choose from device capabilities; the explicit `LLAMA_LOAD_MODE_*` values are described below. |
 | `lazy_mode` | `int` (`llama_lazy_mode`) | `LLAMA_LAZY_MODE_AUTO` | Controls on-demand reads for architecture-marked tensors when mmap is active. |
@@ -186,8 +186,8 @@ before loading the first model. Pass these constants directly from `llama_cpp`.
 | `n_outputs_max_per_seq` | `int` | `1` | Maximum outputs per sequence with an attached backend sampler. `0` uses the effective `n_outputs_max`; larger values are capped at that limit. |
 | `moe_cache_size` | `int` | `0` | Experimental device cache budget in bytes for MoE experts kept in host memory, distributed among devices like layers. `0` disables it. Requires a GPU and MoE model; tensor parallelism is unsupported. |
 | `moe_cache_cpu_share` | `float` | `0.0` | Experimental share of MoE cache misses computed on CPU instead of uploaded to GPU when caching is enabled. Must be finite and in `[0, 1]`; `0` uploads all misses. Preserved when serializing and restoring constructor settings. |
-| `n_threads` | `Optional[int]` | `None` | Number of threads for generation (defaults to CPU count // 2). |
-| `n_threads_batch` | `Optional[int]` | `None` | Number of threads for batch processing (defaults to CPU count). |
+| `n_threads` | `Optional[int]` | `None` | CPU threads for single-token microbatches. Defaults to half the logical CPU count, rounded down, with a minimum of one. |
+| `n_threads_batch` | `Optional[int]` | `None` | CPU threads for multi-token microbatches, including prompt processing and speculative verification. Defaults to the logical CPU count. |
 | `ctx_type` | `int` | `LLAMA_CONTEXT_TYPE_DEFAULT` | [Context type](#context-types) for the main model or an MTP draft. |
 
 #### Context Types
@@ -730,8 +730,23 @@ The internal `LlamaSamplingParams` uses different names for several fields:
 only construct a temporary sampler when none is active. A standalone `sample()`
 call does not populate prompt history automatically.
 
-For text completions, `ignore_eos=True` skips the EOG stop check; it does not
-mask EOG logits. Use `logit_bias` to suppress specific token IDs when needed.
+In the current source, `generate()` uses `llama_sampler_sample()` for live
+target outputs during ordinary generation and speculative verification.
+The native chain reuses its candidate buffer and accepts each token once.
+Python records the token in its history. Grammar constraints, custom samplers
+(including Python logits processors), reasoning budgets, restored logits
+and contexts with backend samplers use separate sampling and acceptance
+steps. Calling `Llama.sample()` alone still selects a token without accepting it.
+
+XTC can skip leading candidates by moving the start of the array. The
+selected index refers to the remaining candidates. When Python manages
+the buffer, it restores the full vocabulary before the next draw or grammar
+retry. Applications using `generate()` need no extra reset.
+
+For text completions, `ignore_eos=True` skips the EOG stop check and leaves
+EOG logits unchanged. Use `logit_bias` to suppress specific token IDs when
+needed. With [`generate()`](#generate), check `llama_vocab_is_eog()` in the
+loop. Continuing past EOG can [change draft acceptance and measured throughput](../modules/LlamaSpeculative.md#stopping-at-eog).
 
 ### `n_ctx()` and `n_ctx_seq()`
 
@@ -874,6 +889,43 @@ an empty hybrid checkpoint.
 Call `abort()` from another thread, such as a timeout timer or UI cancellation
 handler. Do not use one `Llama` instance for concurrent generation requests;
 the abort flags and context state belong to the instance.
+
+### CPU MoE on hybrid processors
+
+`n_threads=8` requests eight threads. The OS can schedule them on performance
+cores (P-cores) or efficiency cores (E-cores) unless you set CPU affinity.
+
+**Tune `n_cpu_moe` for your model and hardware.** It places expert weights
+in the first N model layers on the CPU. Other tensors can stay on the GPU.
+The best split depends on the model architecture, quantization, available
+VRAM, CPU speed and memory bandwidth.
+
+1. Leave `cpu_moe=False` so the layer count takes effect. Try the default
+   `n_cpu_moe=0` if the target, draft and KV cache fit at your intended context size.
+2. Increase N in steps to free VRAM, then test nearby values. Reload the
+   model each time and keep the prompt, GPU offload and draft settings fixed.
+3. Compare time to first token and sustained tokens/s after warm-up. Choose
+   the fastest split for your workload that leaves enough VRAM headroom.
+
+**Native sampling latency.** On an i7-12700KF, each measurement averages
+2,048 draws from the same logits row per model. Only the calling thread
+was pinned. These timings exclude expert computation and draft generation.
+
+| Model | P-core (µs/draw) | E-core (µs/draw) | E-core / P-core |
+| --- | ---: | ---: | ---: |
+| Qwen4-35B-A3B | 194.58 | 423.32 | 2.18× |
+| Gemma 4 E4B | 240.16 | 459.41 | 1.91× |
+
+**Qwen4 MTP example.** We held `n_cpu_moe=16` fixed to compare samplers
+on an RTX 5090 and i7-12700KF. This test did not determine the optimal
+layer count. Across six pairs of 2,048-token runs, native sampling cut
+sampling time from 0.786 to 0.598 s. Total time barely changed
+(23.59 → 23.57 s). Target decode alone took about 18 s.
+
+Compare default scheduling with a P-core set at the same thread count
+and expert placement. Then test adding E-cores and vary `n_threads_batch`
+for prefill and multi-token verification. Memory bandwidth and waits for
+slower workers can limit gains. [Benchmark details](../modules/LlamaSpeculative.md#hybrid-cpus-and-speculative-decoding)
 
 ### External Threadpool Management
 
@@ -1064,7 +1116,7 @@ The `Llama` class allows you to load multiple LoRAs into VRAM and apply them dyn
 
     MTP and n-gram draft lengths are independent: draft-family engines use `draft_n_max`, while K/K4V use `ngram_size_m`. The implementation keeps the complete `[last_verified_token, draft...]` verification batch together and limits the effective draft length to `n_batch - 1`. With `ctx_checkpoints=0` on a Hybrid/Recurrent target, the target's native rollback window also caps this length.
 
-    After a generation, `llm.last_speculative_stats` exposes acceptance, phase timing, checkpoint, rollback, TTFT, and sustained-generation measurements. See [Llama Speculative Decoding](../modules/LlamaSpeculative.md) for configuration details, supported engines, benchmark commands, and the exact meaning of each statistic.
+    After generation, inspect `llm.last_speculative_stats`. See [engine configuration](../modules/LlamaSpeculative.md) and [runtime statistics](../modules/LlamaSpeculative.md#runtime-statistics).
 
 4. **Dynamic LoRA Routing**:
 
