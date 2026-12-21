@@ -727,9 +727,12 @@ print(response["choices"][0]["message"]["content"])
 `n_ctx=0` uses the context length stored in the model metadata. Model layer
 offloading and file loading default to `n_gpu_layers="auto"` and
 `load_mode=LLAMA_LOAD_MODE_AUTO`, allowing llama.cpp to select suitable behavior
-for the available hardware. Use `verbose=False` for
-quiet error-only native logging, or set `verbosity` from `0` to `5` for finer
-control; `verbosity` takes precedence when both are provided.
+for the available hardware.
+
+Use `verbose=False` for error-only native logging. An explicit `verbosity`
+level (`0` to `5`) takes precedence. [Native timing](docs/wiki/core/Llama.md#native-performance-timing)
+stays enabled by default (`no_perf=False`). Set `no_perf=True` to disable
+prefill, decode, and sampler timing while keeping token counts.
 
 `llm.n_ctx()` reports total native context capacity; `llm.n_ctx_seq()` reports
 the usable single-sequence window used by generation and multimodal checks.
@@ -815,59 +818,46 @@ examples, or continue below for advanced features.
 
 ## Continuing Assistant Responses (Prefill)
 
-`llama-cpp-python` supports native **Assistant Prefill** for seamless message continuation. You can now simply use the `assistant_prefill=True` parameter in the `create_chat_completion` function.
-
-With a compatible chat handler, this appends the final partial assistant message
-to the rendered conversation prompt. The continuation depends on the model and
-chat template.
+Use `assistant_prefill=True` to continue the final assistant message in text
+or multimodal (MTMD) chat. The default handlers append its text to the
+rendered history and return only the continuation. If your prefix already
+includes the assistant header, set `add_generation_prompt=False` on templates
+that support it.
 
 ```python
 from llama_cpp import Llama
 
 llm = Llama(model_path="path/to/model.gguf")
 
-# An interrupted/partial conversation
 messages = [
     {"role": "user", "content": "What are the first 5 planets in the solar system?"},
     {"role": "assistant", "content": "The first 5 planets in our solar system are:\n1. Mercury\n2."}
 ]
 
-# Seamlessly continue the generation
 response = llm.create_chat_completion(
-    messages=messages,
-    max_tokens=50,
-    assistant_prefill=True # <--- Enables seamless continuation
+    messages=messages, max_tokens=50, assistant_prefill=True
 )
-
-prefilled_text = messages[-1]["content"]
-# Append the generated continuation to the supplied assistant prefix.
-generated_text = response["choices"][0]["message"]["content"]
-
-print(prefilled_text + generated_text)
+print(messages[-1]["content"] + response["choices"][0]["message"]["content"])
 ```
 
 ---
 
 ## Dynamic LoRA Routing & Control Vectors (Multi-Tenant Serving)
 
-Historically, `llama-cpp-python` only supported "static loading" where a LoRA was permanently baked into the context during initialization. Switching personas required reloading the entire model or duplicating it in VRAM.
-
-`llama-cpp-python` now supports **Just-In-Time (JIT)** dynamic adapter routing. Instead of statically binding a single LoRA to a model during initialization (which locks the instance to a single task), you can now preload multiple adapters into VRAM and seamlessly apply them on-the-fly per request.
-
-Loaded adapters share the base model and can be selected for sequential requests.
-Adapter changes are not guaranteed to be zero-cost, and a `Llama` instance does
-not provide concurrent request isolation. Serialize requests on each instance
-and finish or close a stream before switching adapters.
+Set `active_loras` and `control_vector` per request in text and MTMD chat.
+The model re-evaluates the prompt for each request with adapters and when
+you switch back to the base model. Run requests sequentially on each
+`Llama` instance and finish or close the stream before switching adapters.
 
 ### Dynamic LoRA Example
 
 ```python
 from llama_cpp import Llama
 
-# 1. Load the pure base model once
+# 1. Load the base model once
 llm = Llama(model_path="path/to/llama-3-8b.gguf")
 
-# 2. Preload multiple LoRAs into VRAM
+# 2. Register the adapters without applying them
 llm.load_lora("python_coder", "path/to/python-coder-lora.gguf")
 llm.load_lora("translator", "path/to/spanish-translator-lora.gguf")
 
@@ -883,43 +873,46 @@ response_b = llm.create_chat_completion(
     active_loras=[{"name": "translator", "scale": 0.85}] # Apply at 85% strength
 )
 
-# 5. User C: General Query (Automatically wipes graph weights for a clean base model state)
+# 5. Omit active_loras to detach adapters and use the base model
 response_c = llm.create_chat_completion(
     messages=[{"role": "user", "content": "What is the capital of France?"}]
 )
 
-# 6. Cleanup (Optional: manually free VRAM for specific LoRAs)
+# 6. Optionally unload an adapter
 llm.unload_lora("python_coder")
 ```
 
 ### Control Vector Injection (Representation Engineering)
 
-In addition to LoRA, the API supports dynamic injection of **Control Vectors (CVec)**. This allows you to steer the model's behavior, emotion, or alignment by directly modifying the activation values at specific hidden layers, without needing `.gguf` weight files.
+Supply at least `llm.n_embd() * layer_end` floats, starting at layer 1.
+For example, to apply a precomputed vector `direction` at layer 15, pad
+the first 14 layers with zeros.
 
 ```python
+layer = 15
+assert len(direction) == llm.n_embd()
 response = llm.create_chat_completion(
     messages=[{"role": "user", "content": "Tell me a story about a futuristic city."}],
     control_vector={
-        "data": [...],         # A flattened 1D list of floats representing the vector
-        "layer_start": 15,     # Apply starting from this layer (inclusive)
-        "layer_end": 32        # Apply up to this layer (inclusive)
-    }
+        "data": [0.0] * ((layer - 1) * llm.n_embd()) + list(direction),
+        "layer_start": layer,
+        "layer_end": layer,
+    },
 )
 ```
-*Note(JamePeng): Ensure your `data` array length exactly matches `embedding_length * layer_end`. The C++ backend maps the buffer continuously starting from layer 1, so early skipped layers must be zero-padded in your array.*
 
 ---
 
 ## Sampling Configuration & Usage (LlamaSamplingParams)
 
-Configure sampling per request through `Llama.generate()`, `create_completion()`,
-or `__call__()`. Completion and chat methods use `temperature`; `generate()` and
-`sample()` use `temp`. The temperature default is `0.8` for text completion and
-token generation, and `0.2` for `create_chat_completion()`.
-`LlamaSamplingParams` is an internal configuration type,
-not an argument to the `Llama` constructor. See the
+Set sampling options per request. Use `temperature` with `create_completion()`
+and `llm(...)` (default `0.8`) or `create_chat_completion()` (default `0.2`).
+Use `temp` with `generate()` and `sample()` (default `0.8`).
+
+Built-in text and MTMD chat handlers forward `penalty_last_n`, `min_keep`,
+`dynatemp_range`, `dynatemp_exponent`, and `grammar_lazy`. See the
 [sampling reference](docs/wiki/core/Llama.md#sampling-parameters-and-precedence)
-for parameter mappings and mode precedence.
+for how these options map to the internal `LlamaSamplingParams` configuration.
 
 <details>
 <summary>Core sampling parameters</summary>
@@ -1011,7 +1004,8 @@ history lengths as zero; they do not resolve the Python `-1` context sentinel.
 <summary>Constraints and callbacks</summary>
 
 * **`logit_bias`** (`Dict[int, float]`, optional): Manually boost or penalize specific token IDs.
-* **`grammar`** (`LlamaGrammar`, optional): Force the model to generate text matching a specific BNF-like grammar (e.g., valid JSON).
+* **`grammar`** (`LlamaGrammar`, optional) constrains output to a grammar, such as valid JSON.
+* **`grammar_lazy`** (default `False`) delays enforcement until a trigger matches. Supply at least one token ID or regex trigger on the grammar.
 * **`logits_processor`** (`LogitsProcessorList`, optional): Custom Python callbacks to modify the logits tensor in-place before sampling.
 * **`stopping_criteria`** (`StoppingCriteriaList`, optional): Custom Python callbacks to halt generation based on the current sequence or scores.
 
@@ -1388,9 +1382,10 @@ llm = Llama(
 
 ### Runtime statistics
 
-With `verbose=True`, `Llama.generate` prints calls, acceptance, phase timings,
-checkpoint activity, rollbacks, TTFT, and sustained generation speed. The same
-values are available programmatically after a generation:
+Read [speculative statistics](docs/wiki/modules/LlamaSpeculative.md#runtime-statistics)
+after generation finishes or the stream closes. Python records acceptance,
+phase timings, and throughput even with `no_perf=True`. Use `verbose=True`
+to print a summary.
 
 ```python
 stats = llm.last_speculative_stats
@@ -2819,8 +2814,13 @@ python3 -m llama_cpp.server --hf_model_repo_id Qwen/Qwen2-0.5B-Instruct-GGUF --m
 
 ### Web Server Features
 
-The following links describe the upstream Python server. This fork retains the
-server as a deprecated component; newer Python features may not be exposed there.
+Both `/v1/completions` and `/v1/chat/completions` accept
+[`penalty_last_n`](docs/server.md#repetition-history) in the request body.
+The default window is 64 tokens. Use `0` to disable repetition, frequency,
+and presence penalties or `-1` for the full per-sequence context.
+
+The following guides describe the upstream server. This fork's deprecated
+server supports a subset of the Python API.
 
 - [Local Copilot replacement](https://llama-cpp-python.readthedocs.io/en/latest/server/#code-completion)
 - [Function Calling support](https://llama-cpp-python.readthedocs.io/en/latest/server/#function-calling)
