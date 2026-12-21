@@ -41,11 +41,14 @@ def test_backend_sampler_lifecycle_releases_resources_in_order(failure):
     engine.batch = SimpleNamespace(close=lambda: action("batch"))
     engine.draft_model = SimpleNamespace(close=lambda: action("model"))
     engine.draft_context = SimpleNamespace(
+        params=SimpleNamespace(no_perf=True),
         set_sampler=lambda seq, value: action("detach" if value is None else "attach") and failure != "rejected",
         close=lambda: action("context"),
     )
     with pytest.raises(RuntimeError, match=failure) if failure in ("build", "attach") else nullcontext():
-        engine._enable_backend_sampling(SimpleNamespace(LlamaSampler=lambda: sampler))
+        factory = Mock(return_value=sampler)
+        engine._enable_backend_sampling(SimpleNamespace(LlamaSampler=factory))
+    factory.assert_called_once_with(no_perf=True)
     assert engine._backend_sampling == (failure not in ("build", "attach", "rejected"))
     setup = ["build"] + ([] if failure == "build" else ["attach"])
     expected = (setup + ["sampler", "batch", "context", "model"] if failure == "rejected"

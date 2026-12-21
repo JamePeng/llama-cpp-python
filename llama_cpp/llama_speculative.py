@@ -1259,7 +1259,10 @@ class _LlamaModelDraftEngine(LlamaSpecEngine):
         """
         if not self.config.draft_backend_sampling:
             return
-        backend_sampler = internals.LlamaSampler()
+        # Several draft samplers in llama.cpp common/speculative.cpp explicitly
+        # set no_perf=false. Here the draft context inherits the target setting,
+        # so Llama(no_perf=True) also disables timing for this backend chain.
+        backend_sampler = internals.LlamaSampler(no_perf=self.draft_context.params.no_perf)
         # Register ownership before setup so constructor failure cleanup handles
         # both partially built chains and a failed native attachment.
         self._backend_sampler = backend_sampler
