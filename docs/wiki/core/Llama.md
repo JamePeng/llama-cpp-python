@@ -217,11 +217,28 @@ For [MTP decoding](../modules/LlamaSpeculative.md#mtp-engine), configure
 | `yarn_beta_slow` | `float` | `1.0` | YaRN high-correction dimension. |
 | `yarn_orig_ctx` | `int` | `0` | Original YaRN context size. `0` follows model metadata. |
 | `offload_kqv` | `bool` | `True` | Offload K, Q, and V tensor operations to the selected device when supported. |
-| `no_perf` | `bool` | `False` | Disable native performance timing collection when `True`. |
+| `no_perf` | `bool` | `False` | Set to `True` to disable [native performance timing](#native-performance-timing) for prefill, decode, and sampling. |
 | `op_offload` | `Optional[bool]` | `None` | Whether supported host tensor operations may be offloaded to a device. `None` keeps llama.cpp's default. |
 | `swa_full` | `Optional[bool]` | `None` | Use a full-size sliding-window-attention cache. `None` keeps llama.cpp's default. |
 | `kv_unified` | `Optional[bool]` | `None` | Use a shared KV buffer for all sequences; otherwise total capacity is partitioned across `n_seq_max` slots. `None` preserves the native default. `LlamaEmbedding` forces `True`. |
 | `type_k` / `type_v` | `Optional[int]` | `None` | [KV cache data types](#kv-cache-data-types) for keys and values. `None` keeps the native default for each. |
+
+#### Native performance timing
+
+`Llama` and the Python server default to `no_perf=False`, matching llama.cpp's
+`common_params` and `common_params_sampling`. Both low-level C API factories,
+`llama_context_default_params()` and `llama_sampler_chain_default_params()`,
+return `no_perf=True`. If you build a context and sampler chain directly, set
+`no_perf=False` on each to collect both sets of timings.
+
+- Use `verbose=False` to suppress timing reports while keeping timing enabled.
+- Use `no_perf=True` to stop accumulating native prefill (`t_p_eval_ms`),
+  decode (`t_eval_ms`), and sampler (`t_sample_ms`) times. With timing disabled,
+  these fields stay at zero on a fresh context and chain. Use elapsed wall
+  time to measure end-to-end throughput.
+- Token counts, sampler accept counts, model load time, response `usage`, and
+  [Python speculative decoding statistics](../modules/LlamaSpeculative.md#runtime-statistics)
+  remain available.
 
 #### Attention and Flash Attention
 
@@ -315,9 +332,9 @@ override. Set `n_ctx` separately to request the runtime context size.
 
 > **0.4.12 constructor changes**
 >
-> - Remove `last_n_tokens_size`. Set `penalty_last_n` on `sample()`, `generate()`
->   or `create_completion()` to control repetition history. Older pickles
->   discard the unused constructor setting.
+> - Remove `last_n_tokens_size`. Set `penalty_last_n` on `sample()`, `generate()`,
+>   `create_completion()`, or `create_chat_completion()` to control repetition
+>   history. Older pickles discard the unused constructor setting.
 > - Omit `mul_mat_q`. The backend selects matrix multiplication kernels.
 > - Remove `draft_model`, including `draft_model=None`. See the
 >   [speculative decoding migration guide](../modules/LlamaSpeculative.md#migrating-to-0412).
@@ -690,9 +707,17 @@ a replacement character at the end.
 
 Pass sampling options per request. `create_completion()`, `__call__()`, and
 `create_chat_completion()` use `temperature`; `generate()` and `sample()` use
-`temp`. Chat handlers must forward the options they support; a custom handler
-can impose additional limits. The OpenAI-compatible server exposes its own
-request schema, not every Python sampling option.
+`temp`. Custom chat handlers decide which options to forward. The server
+accepts `penalty_last_n` on both `/v1/completions` and `/v1/chat/completions`.
+
+In 0.4.12, the built-in text and MTMD chat handlers forward `penalty_last_n`,
+`dynatemp_range`, `dynatemp_exponent`, `min_keep`, and `grammar_lazy` to the
+sampler. For lazy grammar activation, supply a grammar with triggers.
+
+Both handlers also apply `active_loras` and `control_vector` during prefill
+and generation, including media evaluation. Requests with adapters rebuild
+the prompt because a token-only cache key cannot identify the active weights.
+Switching back to the base model also requires a fresh prefill.
 
 | Request parameter | Default | Meaning |
 |---|---|---|
@@ -1197,16 +1222,16 @@ The `Llama` class allows you to load multiple LoRAs into VRAM and apply them dyn
 
 6.  **Assistant Prefill**:
 
-    `llama-cpp-python` supports **Assistant Prefill** for message continuation
-    through the `assistant_prefill=True` parameter of
-    `create_chat_completion()`.
+    Set `assistant_prefill=True` in `create_chat_completion()` to continue
+    the final assistant message. The default text and MTMD handlers render
+    the preceding history, append the unfinished assistant text, then tokenize
+    the prompt. The original message list stays unchanged. The final message
+    must contain text. If the final role is not `assistant`, the handlers
+    ignore the flag.
 
-    The default chat-format path copies the input message list, removes the last
-    assistant message before rendering the preceding history, and appends that
-    message's text to the formatted prompt. If the list is empty, the final role
-    is not `assistant`, or its content is empty, prefill is ignored (with a
-    warning when verbose logging is enabled). Custom chat handlers may implement
-    different behavior.
+    Leave `add_generation_prompt=True` to let the template insert the assistant
+    header. Set it to `False` if your template supports omitting the header
+    and your prompt already includes it.
 
     ```python
     from llama_cpp import Llama

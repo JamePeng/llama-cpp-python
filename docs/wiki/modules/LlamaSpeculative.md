@@ -431,6 +431,14 @@ verification. Finish or close the generator before saving or loading.
 Read `llm.last_speculative_stats` after generation finishes or the stream
 closes. With `verbose=True`, the engine also prints a summary.
 
+**Draft sampler timing.** Several draft samplers in llama.cpp's
+`common/speculative.cpp` explicitly set `no_perf=false`. Python copies the
+target context's setting into the draft context and uses it for the backend
+draft sampler chain when one is attached. Python defaults to `no_perf=False`.
+Setting [`Llama(no_perf=True)`](../core/Llama.md#native-performance-timing)
+disables native timing for the target and draft. Python still records phase durations,
+throughput, and acceptance rates in `llm.last_speculative_stats`.
+
 | What to check | Metric | Interpretation |
 | --- | --- | --- |
 | First token | `time_to_first_token_seconds` | Active time from the start of drafting to the first generated token |
