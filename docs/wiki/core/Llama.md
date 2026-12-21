@@ -53,7 +53,6 @@ model allocation for inspection and planning rather than inference.
 | `rpc_servers` | `Optional[Union[str, Sequence[str]]]` | `None` | RPC endpoints as `host:port` strings or one comma-separated string. Each endpoint may expose multiple devices. Requires an available RPC backend and compatible server. |
 | `rpc_local_devices` | `Optional[Sequence[str]]` | `None` | Local GPU device names to include after RPC devices. `None` selects default local GPUs; `[]` selects only remote devices. Requires `rpc_servers`. |
 | `kv_overrides` | `Optional[Dict[str, Union[bool, int, float, str]]]` | `None` | Key-value overrides for the model metadata. |
-| `use_mmap`, `use_direct_io`, `use_mlock` | `bool` | `False` | Deprecated compatibility arguments. They no longer configure native loading; use `load_mode`. |
 | `vocab_only` | `bool` | `False` | Load model metadata and vocabulary without weight tensors. |
 | `check_tensors` | `bool` | `False` | Validate tensor data while loading the model. This increases load time. |
 | `use_extra_bufts` | `bool` | `True` | Allow extra backend buffer types, including supported weight-repacking paths. |
@@ -130,10 +129,10 @@ llm = llama_cpp.Llama(
 )
 ```
 
-The legacy loading arguments are retained only for call compatibility. They no
-longer configure the underlying model parameters and may emit a deprecation
-warning; set `load_mode` explicitly instead. Use the following migration
-mapping:
+As of **0.4.12**, passing any of the old loading flags to `Llama()` raises
+`TypeError`, even when set to `False`. Omit them for automatic loading or
+choose the mode below. Older pickles use this mapping on restore. An explicit
+`load_mode` takes precedence over legacy flags.
 
 | Legacy configuration | Replacement |
 | :--- | :--- |
@@ -312,12 +311,16 @@ override. Set `n_ctx` separately to request the runtime context size.
 | `ctx_checkpoints` | `int` | `16` | Max hybrid/recurrent prompt checkpoints to keep. `0` disables these snapshots. Ordinary text requests can still extend the live prefix; branching or shorter prompts require a fresh prefill. See [zero-checkpoint limits](../features/caching.md#hybrid-checkpoints-and-cache-misses). |
 | `checkpoint_interval` | `int` | `4096` | Token interval for saving periodic Hybrid/Recurrent checkpoints during long prompt evaluation. |
 | `checkpoint_on_device` | `bool` | `False` | Store Hybrid/Recurrent checkpoint tensor payloads in `llama_context`-owned device buffers via `LLAMA_STATE_SEQ_FLAGS_ON_DEVICE`. Reduces device-to-host copy overhead, but only one active checkpoint per `seq_id` is safe. |
-| `last_n_tokens_size` | `int` | `64` | Legacy constructor setting retained for serialization compatibility. Configure repetition history with per-request `penalty_last_n`; zero disables it. |
 | `spm_infill` | `bool` | `False` | Use the Suffix/Prefix/Middle order for infill instead of Prefix/Suffix/Middle. |
 
-> **0.4.12 API change** — The Python constructor rejects the removed
-> `draft_model` keyword, including `draft_model=None`. See the
-> [speculative decoding migration guide](../modules/LlamaSpeculative.md#migrating-to-0412).
+> **0.4.12 constructor changes**
+>
+> - Remove `last_n_tokens_size`. Set `penalty_last_n` on `sample()`, `generate()`
+>   or `create_completion()` to control repetition history. Older pickles
+>   discard the unused constructor setting.
+> - Omit `mul_mat_q`. The backend selects matrix multiplication kernels.
+> - Remove `draft_model`, including `draft_model=None`. See the
+>   [speculative decoding migration guide](../modules/LlamaSpeculative.md#migrating-to-0412).
 
 ### Runtime Logging Parameters
 

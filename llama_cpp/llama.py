@@ -120,6 +120,7 @@ class Llama:
 
     __backend_initialized = False
     __backend_lock = threading.Lock()
+    _LEGACY_LOAD_FLAGS = ("use_mmap", "use_mlock", "use_direct_io")
 
     LLM_FFN_EXPS_REGEX = rb"\.ffn_(up|down|gate|gate_up)_(ch|)exps"
 
@@ -141,9 +142,6 @@ class Llama:
         rpc_servers: Optional[Union[str, Sequence[str]]] = None,
         rpc_local_devices: Optional[Sequence[str]] = None,
         kv_overrides: Optional[Dict[str, Union[bool, int, float, str]]] = None,
-        use_mmap: bool = False,
-        use_direct_io: bool = False,
-        use_mlock: bool = False,
         vocab_only: bool = False,
         check_tensors: bool = False,
         use_extra_bufts: bool = True,
@@ -189,8 +187,6 @@ class Llama:
         ctx_checkpoints: int = 16,
         checkpoint_interval: int = 4096,
         checkpoint_on_device: bool = False,
-        # Sampling Params
-        last_n_tokens_size: int = 64,
         # Backend Params
         numa: Union[bool, int] = False,
         # Chat Format Params
@@ -305,7 +301,6 @@ class Llama:
             ctx_checkpoints: max number of context checkpoints to create per slot (default: 16)[(more info)](https://github.com/ggml-org/llama.cpp/pull/15293)
             checkpoint_interval: Hybrid model checkpoint token intervals, and archiving of text with interval sizes along the way.
             checkpoint_on_device: Store hybrid/recurrent checkpoint tensor payloads in llama_context-owned device buffers via LLAMA_STATE_SEQ_FLAGS_ON_DEVICE.
-            last_n_tokens_size: Legacy constructor setting retained for compatibility. Use penalty_last_n to configure repetition history.
             numa: numa policy
             chat_format: String specifying the chat format to use when calling create_chat_completion.
             chat_handler: Optional chat handler to use when calling create_chat_completion.
@@ -357,6 +352,18 @@ class Llama:
             raise TypeError(
                 "Llama(draft_model=...) was removed in 0.4.12. "
                 "Use speculative= with a SpecConfig or LlamaSpecEngine."
+            )
+        for name in self._LEGACY_LOAD_FLAGS:
+            if name in kwargs:
+                raise TypeError(f"Llama({name}=...) was removed in 0.4.12. Use load_mode instead.")
+        if "last_n_tokens_size" in kwargs:
+            raise TypeError(
+                "Llama(last_n_tokens_size=...) was removed in 0.4.12. "
+                "Pass penalty_last_n to the sampling or completion call."
+            )
+        if "mul_mat_q" in kwargs:
+            raise TypeError(
+                "Llama(mul_mat_q=...) is unsupported. The backend selects matrix multiplication kernels."
             )
         if moe_cache_size < 0:
             raise ValueError("moe_cache_size must be nonnegative")
@@ -444,14 +451,6 @@ class Llama:
                 and speculative.draft_model_path is None
             ):
                 load_mtp = True
-
-        if (use_mmap or use_direct_io or use_mlock) and verbose:
-            print(
-                "Llama.__init__: WARNING: "
-                "Legacy load options (`use_mmap`, `use_direct_io`, `use_mlock`) "
-                "are deprecated. Use `load_mode` instead.",
-                file=sys.stderr,
-            )
 
         # Model Params
         self.model_params = llama_cpp_lib.llama_model_default_params()
@@ -735,9 +734,6 @@ class Llama:
             self.context_params.type_k = type_k
         if type_v is not None:
             self.context_params.type_v = type_v
-        # Sampling Params
-        self.context_params.no_perf = no_perf
-        self.last_n_tokens_size = last_n_tokens_size
 
         self.cache: Optional[BaseLlamaCache] = None
 
@@ -4755,9 +4751,7 @@ prompt: The prompt to generate text from.
             op_offload=self.context_params.op_offload,
             swa_full=self.context_params.swa_full,
             kv_unified= self.context_params.kv_unified,
-            # Sampling Params
             no_perf=self.context_params.no_perf,
-            last_n_tokens_size=self.last_n_tokens_size,
             # Backend Params
             numa=self.numa,
             # Chat Format Params
@@ -4775,6 +4769,22 @@ prompt: The prompt to generate text from.
 
     def __setstate__(self, state):
         state = state.copy()
+        # Older pickles predate load_mode. Prefer an explicit mode when both exist.
+        flags = {key: state.pop(key) for key in self._LEGACY_LOAD_FLAGS if key in state}
+        if flags and "load_mode" not in state:
+            mode = llama_cpp_lib.llama_load_mode
+            if flags.get("use_direct_io"):
+                state["load_mode"] = mode.LLAMA_LOAD_MODE_DIRECT_IO
+            elif flags.get("use_mmap") and flags.get("use_mlock"):
+                state["load_mode"] = mode.LLAMA_LOAD_MODE_MMAP_MLOCK
+            elif flags.get("use_mmap"):
+                state["load_mode"] = mode.LLAMA_LOAD_MODE_MMAP
+            elif flags.get("use_mlock"):
+                state["load_mode"] = mode.LLAMA_LOAD_MODE_MLOCK
+            else:
+                state["load_mode"] = mode.LLAMA_LOAD_MODE_NONE
+        state.pop("last_n_tokens_size", None)
+        state.pop("mul_mat_q", None)
         # Pre-0.4.12 pickles included this key even without a callback.
         if state.get("draft_model") is None:
             state.pop("draft_model", None)

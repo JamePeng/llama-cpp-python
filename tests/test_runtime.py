@@ -315,7 +315,8 @@ def test_pickle_preserves_embeddings_n_keep_and_speculative_config():
     config = SpecConfig(spec_type=SpeculativeType.NGRAM_MAP_K, ngram_size_m=4)
     with closing(llama_cpp.Llama(MODEL, vocab_only=True, n_ctx=64, embeddings=True,
                                  n_keep=17, speculative=config, verbose=False)) as model:
-        assert "draft_model" not in model.__getstate__()
+        removed = {"draft_model", "last_n_tokens_size", "mul_mat_q", "use_mmap", "use_mlock", "use_direct_io"}
+        assert removed.isdisjoint(model.__getstate__())
         payload = pickle.dumps(model)
     with closing(pickle.loads(payload)) as restored:
         assert restored.context_params.embeddings
@@ -324,22 +325,32 @@ def test_pickle_preserves_embeddings_n_keep_and_speculative_config():
         assert restored.speculative is not None
 
 
-def test_removed_draft_callback_is_not_silently_ignored():
-    for value in (None, Mock()):
-        with pytest.raises(TypeError, match="draft_model.*speculative"):
-            llama_cpp.Llama(MODEL, draft_model=value)
+def test_removed_constructor_options_are_not_silently_ignored():
+    for name, value, hint in (
+        ("draft_model", None, "speculative"), ("draft_model", Mock(), "speculative"),
+        ("use_mmap", False, "load_mode"), ("use_direct_io", True, "load_mode"),
+        ("use_mlock", True, "load_mode"), ("last_n_tokens_size", 64, "penalty_last_n"),
+        ("mul_mat_q", False, "backend"),
+    ):
+        with pytest.raises(TypeError, match=f"{name}.*{hint}"):
+            llama_cpp.Llama(MODEL, **{name: value})
     with closing(object.__new__(llama_cpp.Llama)) as model:
         with pytest.raises(TypeError, match="draft_model.*speculative"):
             model.__setstate__(dict(model_path=MODEL, draft_model=Mock()))
 
 
-@pytest.mark.parametrize("settings, expected", [
-    ({"embedding": True, "draft_model": None}, True),
-    ({"embedding": True, "embeddings": False}, False),
+@pytest.mark.parametrize("settings, expected, mode", [
+    ({"embedding": True, "draft_model": None, "use_mmap": True, "use_mlock": True},
+     True, llama_cpp.llama_load_mode.LLAMA_LOAD_MODE_MMAP_MLOCK),
+    ({"embedding": True, "embeddings": False, "use_direct_io": True,
+      "load_mode": llama_cpp.llama_load_mode.LLAMA_LOAD_MODE_NONE},
+     False, llama_cpp.llama_load_mode.LLAMA_LOAD_MODE_NONE),
 ])
-def test_restore_legacy_embedding_setting(settings, expected):
+def test_restore_legacy_constructor_settings(settings, expected, mode):
     with closing(object.__new__(llama_cpp.Llama)) as model:
-        model.__setstate__(dict(model_path=MODEL, vocab_only=True, n_ctx=64, verbose=False, **settings))
+        model.__setstate__(dict(model_path=MODEL, vocab_only=True, n_ctx=64, verbose=False,
+                                last_n_tokens_size=128, mul_mat_q=True, **settings))
+        assert model.model_params.load_mode == mode
         assert model.context_params.embeddings == expected
         assert model.n_keep == 256
 
