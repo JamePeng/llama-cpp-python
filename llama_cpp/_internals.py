@@ -1669,6 +1669,9 @@ class LlamaContext:
 
     # LoRA / ALoRA Dynamic Routing Methods
 
+    def has_active_adapters(self) -> bool:
+        return self._loras_applied or self._cvec_applied
+
     def clear_loras(self):
         """
         Clears all currently applied LoRA weights from the context.
@@ -3203,7 +3206,7 @@ class LlamaSamplingParams:
     mirostat_eta: float = 0.10       # learning rate
 
     ignore_eos: bool = False
-    no_perf: bool = False            # disable performance metrics
+    no_perf: bool = False            # skip native sampler timing, keep the accept count
     timing_per_token: bool = False
     backend_sampling: bool = False
     user_sampling_config: int = 0    # bitfield to track user-specified samplers
@@ -3466,7 +3469,7 @@ class LlamaSamplingContext:
         if _existing_sampler:
             self.sampler_chain = _existing_sampler
         else:
-            self.sampler_chain = LlamaSampler()
+            self.sampler_chain = LlamaSampler(no_perf=params.no_perf)
             self._build_sampler_chain()
 
         # Grammar sampler
@@ -4468,13 +4471,14 @@ class ReasoningBudgetSampler(CustomSampler):
         return cloned.get_sampler()
 
 class LlamaSampler:
-    def __init__(self, existing_sampler_p: Optional[llama_cpp.llama_sampler_p] = None):
+    def __init__(self, existing_sampler_p: Optional[llama_cpp.llama_sampler_p] = None, *, no_perf: bool = False):
         if existing_sampler_p:
             self.sampler = existing_sampler_p
         else:
-            # Initialize new chain
+            # New chains follow common_params_sampling (no_perf=False by default).
+            # An existing chain already carries its native timing setting.
             params = llama_cpp.llama_sampler_chain_default_params()
-            params.no_perf = False
+            params.no_perf = no_perf
             self.sampler = llama_cpp.llama_sampler_chain_init(params)
 
         self.samplers: List[llama_cpp.llama_sampler_p] = []

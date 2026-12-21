@@ -1083,7 +1083,8 @@ class llama_context_params(ctypes.Structure):
 
         embeddings (bool): if true, extract embeddings (together with logits, except for a pooling type other than NONE)
         offload_kqv (bool): whether to offload the KQV ops (including the KV cache) to GPU
-        no_perf (bool): whether to measure performance timings
+        no_perf (bool): True disables native prompt and token evaluation timing
+            (t_p_eval_ms and t_eval_ms). Token counts and load time remain available.
         op_offload(bool): whether to offload host tensor operations to device
         swa_full(bool): whether to use full-size SWA cache
         kv_unified(bool): use a unified buffer across the input sequences when computing the attention
@@ -1385,7 +1386,9 @@ class llama_sampler_chain_params(ctypes.Structure):
     """Parameters for llama_sampler_chain
 
     Attributes:
-        no_perf (bool): whether to measure performance timings"""
+        no_perf (bool): True disables timing of sampler chain apply and accept
+            (t_sample_ms). The chain still counts accepted tokens (n_sample).
+    """
 
     if TYPE_CHECKING:
         no_perf: bool
@@ -1496,7 +1499,7 @@ def llama_model_default_params() -> llama_model_params:
     llama_context_params,
 )
 def llama_context_default_params() -> llama_context_params:
-    """Get default parameters for llama_context"""
+    """Return native context defaults, including no_perf=True."""
     ...
 
 
@@ -1507,7 +1510,7 @@ def llama_context_default_params() -> llama_context_params:
     llama_sampler_chain_params,
 )
 def llama_sampler_chain_default_params() -> llama_sampler_chain_params:
-    """Get default parameters for llama_sampler_chain"""
+    """Return native sampler chain defaults, including no_perf=True."""
     ...
 
 

@@ -1594,7 +1594,7 @@ def test_runtime_init_failure_releases_only_owned_native_handles(runtime_context
         sampler = SimpleNamespace(close=free)
         candidates = Mock()
         monkeypatch.setattr(internals, 'LlamaTokenDataArray', candidates)
-        monkeypatch.setattr(internals, 'LlamaSampler', lambda: sampler)
+        monkeypatch.setattr(internals, 'LlamaSampler', lambda *, no_perf: sampler)
         monkeypatch.setattr(internals.llama_cpp, 'llama_model_get_vocab', lambda _: object())
         monkeypatch.setattr(internals.LlamaSamplingContext, '_build_sampler_chain', Mock(side_effect=RuntimeError('sampler chain build failed')))
         context = internals.LlamaSamplingContext.__new__(internals.LlamaSamplingContext)
@@ -2283,6 +2283,14 @@ def test_sampling_history_windows_use_runtime_context(completion_model, monkeypa
     model = completion_model
     calls = []
     native_context = internals.LlamaSamplingContext
+    native_init = llama_cpp.llama_sampler_chain_init
+    timings = []
+
+    def init_chain(params):
+        timings.append(params.no_perf)
+        return native_init(params)
+
+    monkeypatch.setattr(internals.llama_cpp, "llama_sampler_chain_init", init_chain)
 
     def record(params, native_model):
         calls.append((params.penalty_last_n, params.dry_penalty_last_n))
@@ -2295,6 +2303,7 @@ def test_sampling_history_windows_use_runtime_context(completion_model, monkeypa
         model._sampling_ctx = None
     model.eval(tokens)
     for window in (0, -1):
+        monkeypatch.setattr(model.context_params, "no_perf", window == -1)
         options = dict(penalty_last_n=window, dry_penalty_last_n=window,
                        repeat_penalty=1.2, dry_multiplier=0.4, dry_seq_breakers=[])
         assert 0 <= model.sample(**options) < model.n_vocab()
@@ -2306,6 +2315,7 @@ def test_sampling_history_windows_use_runtime_context(completion_model, monkeypa
             assert llama_cpp.llama_perf_sampler(sampler.sampler_chain.sampler).n_sample == 1
         model._sampling_ctx.close()
         model._sampling_ctx = None
+    assert timings == [False, False, True, True]
     assert calls == [(0, 0), (0, 0), (model.n_ctx_seq(), model.n_ctx_seq()),
                      (model.n_ctx_seq(), model.n_ctx_seq())]
 

@@ -67,7 +67,9 @@ def _state_model(monkeypatch):
     llm._restored_logits = None
     llm._state_compatibility = lambda: {"model": "same"}
     native_logits = np.array([0, 4, 1], dtype=np.single)
+    llm.context_params = SimpleNamespace(no_perf=False)
     llm._ctx = SimpleNamespace(
+        has_active_adapters=lambda: False,
         ctx=object(), memory_clear=Mock(), synchronize=Mock(), n_ctx=lambda: 8,
         set_state_data=lambda buf, size: lib.llama_state_set_data(llm._ctx.ctx, buf, size),
         get_logits_ith=lambda idx: native_logits.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),

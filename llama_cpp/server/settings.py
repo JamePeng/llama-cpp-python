@@ -129,7 +129,11 @@ class ModelSettings(BaseSettings):
         default=True, description="Whether to offload kqv to the GPU."
     )
     no_perf: bool = Field(
-        default=False, description="Disable context performance timings."
+        default=False,
+        description=(
+            "Disable native prefill, decode, and sampler timing. Token counts remain "
+            "available. Use verbose to control logging separately."
+        ),
     )
     op_offload: bool = Field(
         default=True, description="Whether to offload host tensor operations to device"

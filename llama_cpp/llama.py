@@ -294,7 +294,10 @@ class Llama:
             logits_all: Return logits for all tokens, not just the last token. Must be True for completion to return logprobs.
             embeddings: Embedding mode only. if true, extract embeddings (together with logits)
             offload_kqv: Offload K, Q, V to GPU.
-            no_perf: Disable performance timing collection.
+            no_perf: Set True to disable native prefill, decode, and sampler timing.
+                Defaults to False, matching llama.cpp's common layer. Token counts and
+                Python speculative decoding statistics remain available. Use verbose
+                to control logging independently.
             op_offload: whether to offload host tensor operations to device
             swa_full: whether to use full-size SWA cache
             kv_unified: use single unified KV buffer for the KV cache of all sequences
@@ -717,6 +720,8 @@ class Llama:
         self.context_params.embeddings = embeddings
         self.context_params.offload_kqv = offload_kqv
 
+        # The C API defaults to no_perf=True. The high-level API follows
+        # common_params and uses the same setting for context and sampler chains.
         if no_perf is not None:
             self.context_params.no_perf = no_perf
 
@@ -1649,6 +1654,37 @@ class Llama:
         )
         return "truncate"
 
+    def _apply_eval_adapters(
+        self,
+        active_loras: Optional[List[Dict[str, Union[str, float]]]],
+        control_vector: Optional[Dict[str, Any]],
+    ) -> None:
+        """Configure the target before text or native media evaluation."""
+        if active_loras is not None:
+            adapters_to_apply = []
+            for lora in active_loras:
+                name = lora.get("name")
+                scale = float(lora.get("scale", 1.0))
+                adapter_obj = getattr(self._model, "_lora_registry", {}).get(name)
+                if adapter_obj:
+                    adapters_to_apply.append((adapter_obj, scale))
+                elif self.verbose:
+                    print(f"Llama.eval: Warning! LoRA '{name}' not found in registry. Skipping.", file=sys.stderr)
+
+            self._ctx.apply_loras(adapters_to_apply)
+        else:
+            self._ctx.clear_loras()
+
+        if control_vector is not None:
+            data = control_vector.get("data", [])
+            il_start = control_vector.get("layer_start", 1)
+            il_end = control_vector.get("layer_end", self.n_layer())
+            n_embd = self.n_embd()
+
+            self._ctx.apply_cvec(data, n_embd, il_start, il_end)
+        else:
+            self._ctx.clear_cvec()
+
     def eval(
             self,
             tokens: Sequence[int],
@@ -1786,37 +1822,7 @@ class Llama:
 
             self._batch.add_tokens(chunk, positions=pos_array, outputs=logits_array)
 
-            # JIT Dynamic LoRAs Weights Mounting
-
-            # Dynamic LoRA Routing
-            if active_loras is not None:
-                adapters_to_apply = []
-                for lora in active_loras:
-                    name = lora.get("name")
-                    scale = float(lora.get("scale", 1.0))
-                    adapter_obj = getattr(self._model, "_lora_registry", {}).get(name)
-                    if adapter_obj:
-                        adapters_to_apply.append((adapter_obj, scale))
-                    elif self.verbose:
-                        print(f"Llama.eval: Warning! LoRA '{name}' not found in registry. Skipping.", file=sys.stderr)
-
-                self._ctx.apply_loras(adapters_to_apply)
-            else:
-                # Crucial Fallback: Wipe the graph clean if no LoRAs are requested.
-                # This guarantees zero weight contamination between different users/slots in a multiplexed environment.
-                self._ctx.clear_loras()
-
-            # Dynamic Control Vector (CVec) Injection
-            if control_vector is not None:
-                data = control_vector.get("data", [])
-                il_start = control_vector.get("layer_start", 1)
-                il_end = control_vector.get("layer_end", self.n_layer())
-                n_embd = self.n_embd()
-
-                self._ctx.apply_cvec(data, n_embd, il_start, il_end)
-            else:
-                # Ensure the control vector is cleared for a clean state
-                self._ctx.clear_cvec()
+            self._apply_eval_adapters(active_loras, control_vector)
 
             # Ordinary prefill may retry with a smaller batch. A speculative
             # [id_last, draft...] verification batch must remain atomic.
@@ -1952,6 +1958,7 @@ class Llama:
         if s_ctx is None:
             is_temp_ctx = True
             params = LlamaSamplingParams(
+                no_perf=self.context_params.no_perf,
                 # Core
                 top_k=top_k,
                 top_p=top_p,
@@ -2222,7 +2229,10 @@ class Llama:
         # public prompt cache, rebuild both contexts together for a new reset
         # generation instead of reusing only the target KV cache.
         # Check for kv cache prefix match
-        if reset and self.speculative is None and self.n_tokens > 0:
+        # Token-only prefixes cannot identify the weights used for evaluation.
+        if (reset and self.speculative is None and self.n_tokens > 0
+                and not active_loras and control_vector is None
+                and not self._ctx.has_active_adapters()):
             # 1. First, check for a 100% exact match of the entire sequence
             full_match_prefix = self.longest_token_prefix(self._input_ids, tokens, self.verbose)
 
@@ -2313,6 +2323,7 @@ class Llama:
 
         # Reset mirostat sampling
         params = LlamaSamplingParams(
+            no_perf=self.context_params.no_perf,
             # Core Sampling
             top_k=top_k,
             top_p=top_p,
@@ -3587,7 +3598,12 @@ class Llama:
                 "logprobs is not supported for models created with logits_all=False"
             )
 
-        if self.cache and getattr(self, "speculative", None) is None:
+        # Do not store adapter-specific KV state in a cache keyed only by tokens.
+        use_cache = (
+            self.cache is not None and self.speculative is None
+            and not active_loras and control_vector is None
+        )
+        if use_cache and not self._ctx.has_active_adapters():
             live_prefix_length = Llama.longest_token_prefix(
                 self._input_ids, prompt_tokens, self.verbose
             )
@@ -3976,7 +3992,7 @@ class Llama:
                     }
                 ],
             }
-            if self.cache and finish_reason != "abort" and getattr(self, "speculative", None) is None:
+            if use_cache and finish_reason != "abort":
                 if self.verbose:
                     print("Llama._create_completion: cache save", file=sys.stderr)
                 state = self.save_state()
@@ -3985,7 +4001,7 @@ class Llama:
                     print("Llama._create_completion: cache saved", file=sys.stderr)
             return
 
-        if self.cache and finish_reason != "abort" and getattr(self, "speculative", None) is None:
+        if use_cache and finish_reason != "abort":
             if self.verbose:
                 print("Llama._create_completion: cache save", file=sys.stderr)
             state = self.save_state()
@@ -4264,9 +4280,8 @@ prompt: The prompt to generate text from.
             reasoning_start_max_tokens=reasoning_start_max_tokens,
         )
 
-        # Keep the native counters request-scoped even when verbose logging is
-        # disabled. The wrapper also guarantees that an abandoned streaming
-        # iterator prints its partial timings when it is explicitly closed.
+        # When timing is enabled, reset context counters per request even in
+        # quiet mode. Only verbose mode prints timings on completion or close.
         perf_enabled = (
             hasattr(self, "_ctx")
             and not getattr(getattr(self, "context_params", None), "no_perf", False)
@@ -4537,6 +4552,8 @@ prompt: The prompt to generate text from.
 
         Args:
             messages: A list of messages to generate a response for.
+            assistant_prefill: Continue the final assistant text after rendering the preceding history.
+            add_generation_prompt: Request an assistant prefix from templates that support it.
             functions: A list of functions to use for the chat completion.
             function_call: A function call to use for the chat completion.
             tools: A list of tools to use for the chat completion.
