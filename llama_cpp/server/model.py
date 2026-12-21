@@ -339,7 +339,6 @@ class LlamaProxy:
             yarn_beta_fast=settings.yarn_beta_fast,
             yarn_beta_slow=settings.yarn_beta_slow,
             yarn_orig_ctx=settings.yarn_orig_ctx,
-            mul_mat_q=settings.mul_mat_q,
             logits_all=settings.logits_all,
             embeddings=settings.embeddings,
             offload_kqv=settings.offload_kqv,
@@ -347,8 +346,6 @@ class LlamaProxy:
             op_offload=settings.op_offload,
             swa_full=settings.swa_full,
             kv_unified=settings.kv_unified,
-            # Sampling Params
-            last_n_tokens_size=settings.last_n_tokens_size,
             # Backend Params
             numa=settings.numa,
             # Chat Format Params

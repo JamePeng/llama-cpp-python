@@ -44,6 +44,11 @@ CLI option is `--load_mode`, the environment variable is `LOAD_MODE`, and a
 multi-model JSON configuration can set `"load_mode"` for each model.
 `use_mmap`, `use_direct_io`, and `use_mlock` are no longer server settings.
 
+> **Upgrading to 0.4.12** — Remove `--mul_mat_q` and `--last_n_tokens_size`
+> from launch commands and the corresponding keys from model configuration
+> files. Neither option affected inference. The backend selects matrix
+> multiplication kernels automatically.
+
 | Value | Mode | Description |
 |---:|---|---|
 | `-1` | `LLAMA_LOAD_MODE_AUTO` | Default. Let llama.cpp choose from device capabilities: mmap where supported, ordinary loading otherwise. |
