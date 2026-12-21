@@ -140,7 +140,7 @@ class ChatCompletionResponseMessageAnnotation(TypedDict):
 class ChatCompletionResponseMessage(TypedDict):
     content: Optional[str]
     reasoning_content: NotRequired[Optional[str]]
-    refusal: Optional[str]
+    refusal: NotRequired[Optional[str]]
     role: Literal["assistant"]
     tool_calls: NotRequired["ChatCompletionMessageToolCalls"]
     annotations: NotRequired[List[ChatCompletionResponseMessageAnnotation]]

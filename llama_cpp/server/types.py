@@ -68,6 +68,12 @@ repeat_penalty_field = Field(
     + "Repeat penalty is a hyperparameter used to penalize the repetition of token sequences during text generation. It helps prevent the model from generating repetitive or monotonous text. A higher value (e.g., 1.5) will penalize repetitions more strongly, while a lower value (e.g., 0.9) will be more lenient.",
 )
 
+penalty_last_n_field = Field(
+    default=64,
+    ge=-1,
+    description="Repetition penalty window in tokens. Use 0 to disable or -1 for the full context.",
+)
+
 present_penalty_field = Field(
     default=0.0,
     ge=-2.0,
@@ -154,6 +160,7 @@ class CreateCompletionRequest(BaseModel):
     # llama.cpp specific parameters
     top_k: int = top_k_field
     repeat_penalty: float = repeat_penalty_field
+    penalty_last_n: int = penalty_last_n_field
     logit_bias_type: Optional[Literal["input_ids", "tokens"]] = Field(None)
     mirostat_mode: int = mirostat_mode_field
     mirostat_tau: float = mirostat_tau_field
@@ -253,6 +260,7 @@ class CreateChatCompletionRequest(BaseModel):
     # llama.cpp specific parameters
     top_k: int = top_k_field
     repeat_penalty: float = repeat_penalty_field
+    penalty_last_n: int = penalty_last_n_field
     logit_bias_type: Optional[Literal["input_ids", "tokens"]] = Field(None)
     mirostat_mode: int = mirostat_mode_field
     mirostat_tau: float = mirostat_tau_field

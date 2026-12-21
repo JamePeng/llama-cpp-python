@@ -589,6 +589,53 @@ def test_empty_tool_parameters_remain_empty_object(function):
     assert 'root ::= "{" space "}"' in json_schema_to_gbnf(schema).splitlines()
 
 
+def test_chat_completion_options_reach_text_and_tool_handlers():
+    from llama_cpp.llama_chat_format import chatml_function_calling, functionary_chat_handler, format_chatml
+
+    messages = [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "prefix"}]
+    formatter = Jinja2ChatFormatter(
+        template="{{ messages[-1].content }}{% if add_generation_prompt %}Assistant{% endif %}",
+        bos_token="", eos_token="",
+    )
+    answer = dict(id="1", created=0, model="test", usage={},
+                  choices=[dict(text="ok", logprobs=None, finish_reason="stop")])
+    llm = SimpleNamespace(verbose=False, _require_model_operation=Mock(), tokenize=Mock(return_value=[1]),
+                          create_completion=Mock(return_value=answer))
+    options = dict(penalty_last_n=0, dynatemp_range=0.25, dynatemp_exponent=1.5,
+                   min_keep=3, grammar_lazy=True, active_loras=[{"name": "a"}],
+                   control_vector={"data": [1.]}, seed=17, logit_bias={1: -2.}, reasoning_budget=9)
+    for handler in (formatter.to_chat_handler(), functionary_chat_handler, chatml_function_calling):
+        llm.chat_handler = handler
+        result = llama_cpp.Llama.create_chat_completion(
+            llm, messages=messages, assistant_prefill=True, add_generation_prompt=False, **options
+        )
+        assert result["choices"][0]["message"]["content"] == "ok"
+        sent = llm.create_completion.call_args.kwargs
+        assert {key: sent[key] for key in options} == options
+        assert "assistant_prefill" not in sent and "add_generation_prompt" not in sent
+    assert llm.tokenize.call_args.args[0] == b"Hiprefix"
+    history = format_chatml(messages[:1], add_generation_prompt=False).prompt
+    assert format_chatml(messages[:1]).prompt == history + "<|im_start|>assistant\n"
+    assert len(messages) == 2
+
+
+def test_server_penalty_window_and_chat_response():
+    pydantic = pytest.importorskip("pydantic", minversion="2")
+    from llama_cpp.llama_types import ChatCompletionResponseMessage
+    from llama_cpp.server.types import CreateCompletionRequest, CreateChatCompletionRequest
+
+    message = {"role": "assistant", "content": "ok"}
+    assert pydantic.TypeAdapter(ChatCompletionResponseMessage).validate_python(message) == message
+
+    for request, args in ((CreateCompletionRequest, dict(prompt="Hi")),
+                          (CreateChatCompletionRequest, dict(messages=[{"role": "user", "content": "Hi"}]))):
+        assert request(**args).penalty_last_n == 64
+        for window in (-1, 0, 123):
+            assert request(**args, penalty_last_n=window).model_dump()["penalty_last_n"] == window
+        with pytest.raises(ValueError, match="penalty_last_n"):
+            request(**args, penalty_last_n=-2)
+
+
 def test_formatter_stop_token_boundary():
     # Verify that model-specific stop token IDs terminate generation.
     formatter = Jinja2ChatFormatter(
