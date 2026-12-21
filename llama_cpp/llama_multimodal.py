@@ -51,6 +51,8 @@ from llama_cpp.llama_chat_format import (
     _convert_completion_to_chat,
     _convert_completion_to_chat_function,
     _grammar_for_response_format,
+    _chat_completion_options,
+    _split_assistant_prefill,
     ImmutableSandboxedEnvironment,
     Jinja2ChatFormatter,
 )
@@ -2323,6 +2325,7 @@ class MTMDChatHandler(MTMDBaseHandler):
         tools: Optional[List[llama_types.ChatCompletionTool]] = None,
         tool_choice: Optional[llama_types.ChatCompletionToolChoiceOption] = None,
         add_generation_prompt: bool = True,
+        assistant_prefix: str = "",
     ) -> Tuple[List[int], List[tuple], Any, List[Any]]:
         """
         Render prepared messages and tokenize their ordered media into native chunks.
@@ -2345,6 +2348,7 @@ class MTMDChatHandler(MTMDBaseHandler):
             tool_choice=tool_choice,
             add_generation_prompt=add_generation_prompt,
         )
+        text += assistant_prefix
 
         if self.verbose:
             print(
@@ -2528,6 +2532,7 @@ class MTMDChatHandler(MTMDBaseHandler):
         logprobs: Optional[bool] = None,
         top_logprobs: Optional[int] = None,
         add_generation_prompt: bool = True,
+        assistant_prefill: bool = False,
         reasoning_budget: int = -1,
         reasoning_start: str = "<think>",
         reasoning_end: str = "</think>",
@@ -2545,6 +2550,10 @@ class MTMDChatHandler(MTMDBaseHandler):
         assert self.mtmd_ctx is not None
 
         # 2. Apply the default system prompt and collect media in message order.
+        messages, assistant_prefix = _split_assistant_prefill(messages, assistant_prefill, self.verbose)
+        completion_options = _chat_completion_options(kwargs)
+        active_loras = completion_options.get("active_loras")
+        control_vector = completion_options.get("control_vector")
         system_prompt = next((msg["content"] for msg in messages if msg.get("role") == "system"), "")
         if system_prompt == "" and self.DEFAULT_SYSTEM_MESSAGE is not None:
             messages = [{"role": "system", "content": self.DEFAULT_SYSTEM_MESSAGE}] + messages
@@ -2561,6 +2570,7 @@ class MTMDChatHandler(MTMDBaseHandler):
             tools=tools,
             tool_choice=tool_choice,
             add_generation_prompt=add_generation_prompt,
+            assistant_prefix=assistant_prefix,
         )
 
         prefill_started = False
@@ -2577,13 +2587,16 @@ class MTMDChatHandler(MTMDBaseHandler):
                     "use MTP, a DFlash-family engine, or NGRAM_MAP_K/K4V"
                 )
             prefill_started = True
-            media_cache = self._get_media_checkpoint_cache(llama) if media_callback is None else None
-            if media_callback is not None:
-                # Public prompt checkpoints contain only target state. Rebuild
-                # the paired draft context and its captured rows with the prompt.
+            # Media can precede the first text eval. Configure its target weights
+            # before decoding and never reuse a prefix across adapter changes.
+            configure_adapters = bool(active_loras) or control_vector is not None or llama._ctx.has_active_adapters()
+            if media_callback is not None or configure_adapters:
                 llama.reset()
-                if len(full_prompt_ids) > llama.n_ctx_seq():
-                    raise ValueError("MTMD speculative prompt exceeds n_ctx_seq; increase n_ctx")
+            if media_callback is not None and len(full_prompt_ids) > llama.n_ctx_seq():
+                raise ValueError("MTMD speculative prompt exceeds n_ctx_seq; increase n_ctx")
+            if configure_adapters:
+                llama._apply_eval_adapters(active_loras, control_vector)
+            media_cache = self._get_media_checkpoint_cache(llama) if media_callback is None else None
             llama._last_eval_output_start = 0
             llama._last_eval_output_count = 0
             llama._prefilled_prompt = None
@@ -2673,7 +2686,10 @@ class MTMDChatHandler(MTMDBaseHandler):
                                 )
 
                             # Llama.eval handles text batching and context shifts.
-                            llama.eval(tokens_to_eval)
+                            if configure_adapters:
+                                llama.eval(tokens_to_eval, active_loras=active_loras, control_vector=control_vector)
+                            else:
+                                llama.eval(tokens_to_eval)
                             prompt_evaluated = True
                             n_past = llama.n_tokens
 
@@ -2885,6 +2901,7 @@ class MTMDChatHandler(MTMDBaseHandler):
                 grammar = llama_grammar.LlamaGrammar.from_string(llama_grammar.JSON_GBNF)
 
         completion_or_chunks = llama.create_completion(
+            **completion_options,
             prompt=prompt,
             temperature=temperature,
             top_p=top_p,

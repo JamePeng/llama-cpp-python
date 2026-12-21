@@ -49,7 +49,7 @@ def chat_prefill(make_handler, monkeypatch):
         [1, 2, -9, -9], [(2, 4, object(), 1, -9)], object(), []
     ))
     ctx = SimpleNamespace(
-        ctx=object(), memory_seq_rm=Mock(return_value=True),
+        ctx=object(), has_active_adapters=lambda: False, memory_seq_rm=Mock(return_value=True),
         memory_seq_add=Mock(), memory_can_shift=lambda: True,
         memory_clear=Mock(), synchronize=Mock(),
     )
@@ -72,7 +72,12 @@ def chat_prefill(make_handler, monkeypatch):
         output._obj.value = pos.value + 2
         return 0
 
+    def tokens(chunk, count):
+        count._obj.value = len(chunk)
+        return chunk
+
     backend = SimpleNamespace(
+        mtmd_input_chunk_get_tokens_text=tokens,
         mtmd_input_chunk_get_n_tokens=lambda chunk: 2,
         mtmd_input_chunk_get_n_pos=lambda chunk: 2,
         mtmd_helper_eval_chunk_single=Mock(side_effect=evaluate),
@@ -431,6 +436,36 @@ def test_chat_prefill_success_hands_off_rebuilt_prompt(chat_prefill, mode, embed
             llm._ctx.memory_seq_rm.assert_called_once_with(0, 2, -1)
 
 
+def test_chat_media_prefill_and_generation_share_options(chat_prefill):
+    from llama_cpp import Llama
+
+    handler, llm, backend = chat_prefill
+    llm.chat_handler = handler
+    llm._require_model_operation = Mock()
+    llm._apply_eval_adapters = Mock()
+    llm.eval = Mock()
+    events = Mock()
+    events.attach_mock(llm._apply_eval_adapters, "adapters")
+    events.attach_mock(backend.mtmd_helper_eval_chunk_single, "image")
+    handler._process_mtmd_prompt.return_value = (
+        [-9, -9, 8], [(0, 2, object(), 1, -9), (2, 3, [8], 0, None)], object(), []
+    )
+    handler._is_text_chunk = lambda kind: kind == 0
+    options = dict(penalty_last_n=-1, dynatemp_range=0.25, dynatemp_exponent=1.5,
+                   min_keep=3, grammar_lazy=True, active_loras=[{"name": "a"}], control_vector={"data": [1.]})
+    messages = [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "prefix"}]
+    assert Llama.create_chat_completion(llm, messages=messages, assistant_prefill=True,
+                                        add_generation_prompt=False, **options) == "completed"
+    prompt = handler._process_mtmd_prompt.call_args.kwargs
+    assert prompt["assistant_prefix"] == "prefix" and not prompt["add_generation_prompt"]
+    assert prompt["messages"][-1]["role"] == "user" and len(messages) == 2
+    llm.reset.assert_called_once()
+    assert [c[0] for c in events.mock_calls][:2] == ["adapters", "image"]
+    llm._apply_eval_adapters.assert_called_once_with(options["active_loras"], options["control_vector"])
+    llm.eval.assert_called_once_with([8], active_loras=options["active_loras"], control_vector=options["control_vector"])
+    assert {k: llm.create_completion.call_args.kwargs[k] for k in options} == options
+
+
 @pytest.mark.parametrize("restore", [True, False])
 def test_media_checkpoint_restores_before_rewritten_assistant_suffix(chat_prefill, monkeypatch, restore):
     handler, llm, backend = chat_prefill
@@ -450,15 +485,10 @@ def test_media_checkpoint_restores_before_rewritten_assistant_suffix(chat_prefil
                              (4, 5, [8], 0, None)], object(), [],
     )
 
-    def tokens(chunk, count):
-        count._obj.value = len(chunk)
-        return chunk
-
     def evaluate(text):
         llm.input_ids[llm.n_tokens:llm.n_tokens + len(text)] = text
         llm.n_tokens += len(text)
 
-    backend.mtmd_input_chunk_get_tokens_text = tokens
     llm.eval = Mock(side_effect=evaluate)
     assert handler(llama=llm, messages=[]) == "completed"
     media_cache.find_best_checkpoint.assert_called_once_with([1, 2, -9, -9], seq_id=0)
