@@ -57,8 +57,7 @@ class LlamaGrammar:
     """Reusable grammar definition; each sampling context owns its native state.
 
     Construction checks text inputs, not GBNF syntax. The native sampler parses
-    the grammar when it is attached to a model. ``verbose`` is retained for API
-    compatibility on the factory methods.
+    the grammar when it is attached to a model.
     """
 
     def __init__(self, *, _grammar: str, root: str = LLAMA_GRAMMAR_DEFAULT_ROOT, triggers: Optional[List[Union[str, int]]] = None):
@@ -96,12 +95,12 @@ class LlamaGrammar:
         return self._grammar
 
     @classmethod
-    def from_string(cls, grammar: str, verbose: bool = True, *, root: str = LLAMA_GRAMMAR_DEFAULT_ROOT, triggers: Optional[List[Union[str, int]]] = None) -> "LlamaGrammar":
+    def from_string(cls, grammar: str, *, root: str = LLAMA_GRAMMAR_DEFAULT_ROOT, triggers: Optional[List[Union[str, int]]] = None) -> "LlamaGrammar":
         """Wrap GBNF text; syntax is checked during native sampler initialization."""
         return cls(_grammar=grammar, root=root, triggers=triggers)
 
     @classmethod
-    def from_file(cls, file: Union[str, Path], verbose: bool = True, *, root: str = LLAMA_GRAMMAR_DEFAULT_ROOT, triggers: Optional[List[Union[str, int]]] = None) -> "LlamaGrammar":
+    def from_file(cls, file: Union[str, Path], *, root: str = LLAMA_GRAMMAR_DEFAULT_ROOT, triggers: Optional[List[Union[str, int]]] = None) -> "LlamaGrammar":
         """Load a non-empty UTF-8 GBNF file."""
         file_path = Path(file)
 
@@ -116,7 +115,7 @@ class LlamaGrammar:
         if not grammar_content.strip():
             raise ValueError(f"{cls.__name__}.from_file: grammar file is empty")
 
-        return cls.from_string(grammar_content, verbose=verbose, root=root, triggers=triggers)
+        return cls.from_string(grammar_content, root=root, triggers=triggers)
 
     @classmethod
     def from_json_schema(
@@ -126,7 +125,6 @@ class LlamaGrammar:
         allow_fetch: bool = False,
         dotall: bool = False,
         raw_pattern: bool = False,
-        verbose: bool = True,
         *,
         triggers: Optional[List[Union[str, int]]] = None,
     ) -> "LlamaGrammar":
@@ -138,7 +136,6 @@ class LlamaGrammar:
         allow_fetch: Allow HTTPS references during schema conversion.
         dotall: Let regex dots match line breaks.
         raw_pattern: Emit patterns without JSON string quoting.
-        verbose: Retained for API compatibility; currently has no effect.
         triggers: Regex patterns or token IDs for lazy sampling.
         """
         try:
@@ -149,7 +146,7 @@ class LlamaGrammar:
                 dotall=dotall,
                 raw_pattern=raw_pattern,
             )
-            return cls.from_string(gbnf_grammar_str, verbose=verbose, triggers=triggers)
+            return cls.from_string(gbnf_grammar_str, triggers=triggers)
         except Exception as e:
             raise ValueError(f"{cls.__name__}.from_json_schema: conversion failed: {e}")
 

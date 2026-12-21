@@ -67,8 +67,12 @@ def __init__(
 
 All constructor arguments are keyword-only; `_grammar` is required. Extra
 positional arguments and unknown keywords raise `TypeError` rather than being
-silently ignored. The factory methods still accept their documented `verbose`
-parameter for compatibility.
+silently ignored.
+
+> **0.4.12 API change** — Omit the unused `verbose` argument from
+> `from_string()`, `from_file()` and `from_json_schema()`. Passing it by
+> keyword or in its old positional slot now raises `TypeError`. This change
+> leaves the model's `Llama(verbose=...)` logging option intact.
 
 ### Properties
 
@@ -89,7 +93,6 @@ instance owns no native resources and requires no `close()` call.
 def from_string(
     cls,
     grammar: str,
-    verbose: bool = True,
     *,
     root: str = LLAMA_GRAMMAR_DEFAULT_ROOT,
     triggers: Optional[List[Union[str, int]]] = None,
@@ -97,7 +100,6 @@ def from_string(
 ```
 
 Wraps GBNF text. `root` selects the start rule; its default is `"root"`.
-`verbose` is retained for compatibility and currently has no effect.
 
 ```python
 from llama_cpp import LlamaGrammar
@@ -113,7 +115,6 @@ assert grammar.root == "answer"
 def from_file(
     cls,
     file: Union[str, Path],
-    verbose: bool = True,
     *,
     root: str = LLAMA_GRAMMAR_DEFAULT_ROOT,
     triggers: Optional[List[Union[str, int]]] = None,
@@ -138,7 +139,6 @@ def from_json_schema(
     allow_fetch: bool = False,
     dotall: bool = False,
     raw_pattern: bool = False,
-    verbose: bool = True,
     *,
     triggers: Optional[List[Union[str, int]]] = None,
 ) -> "LlamaGrammar"
@@ -155,7 +155,6 @@ are copied recursively before references are resolved.
 | `allow_fetch` | Enables HTTPS reference fetching; disabled by default. |
 | `dotall` | Lets pattern dots match line terminators; disabled by default. |
 | `raw_pattern` | Emits pattern content without JSON string quoting and escaping; intended for raw output. |
-| `verbose` | Retained for compatibility; currently has no effect. |
 | `triggers` | Lazy-sampling regex patterns or token IDs. |
 
 Conversion and definition-validation failures are wrapped in `ValueError`.

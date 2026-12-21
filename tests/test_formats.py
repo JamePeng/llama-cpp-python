@@ -79,6 +79,10 @@ def test_grammar_definition_options(tmp_path):
     assert grammar.root == 'answer'
     assert grammar.triggers == ('(yes)', 42)
     assert grammar.grammar == 'answer ::= "yes"'
+    for factory, source in ((grammar.from_string, grammar.grammar), (grammar.from_file, path),
+                            (grammar.from_json_schema, {"type": "string"})):
+        with pytest.raises(TypeError, match="verbose"):
+            factory(source, verbose=False)
 
 
 @pytest.mark.parametrize('text', ['', '   ', 'root ::= "x"\x00'])

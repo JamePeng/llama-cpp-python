@@ -892,9 +892,7 @@ def chat_formatter_to_chat_completion_handler(
             stopping_criteria = result.stopping_criteria
 
         if response_format is not None and response_format["type"] == "json_object":
-            grammar = _grammar_for_response_format(
-                response_format, verbose=llama.verbose
-            )
+            grammar = _grammar_for_response_format(response_format)
 
         # Convert legacy functions to tools
         if functions is not None:
@@ -933,15 +931,11 @@ def chat_formatter_to_chat_completion_handler(
             schema = _tool_parameter_schema(tool["function"])
             try:
                 # create grammar from json schema
-                grammar = llama_grammar.LlamaGrammar.from_json_schema(
-                    json.dumps(schema), verbose=llama.verbose
-                )
+                grammar = llama_grammar.LlamaGrammar.from_json_schema(json.dumps(schema))
             except Exception as e:
                 if llama.verbose:
                     print(str(e), file=sys.stderr)
-                grammar = llama_grammar.LlamaGrammar.from_string(
-                    llama_grammar.JSON_GBNF, verbose=llama.verbose
-                )
+                grammar = _grammar_for_json()
 
         completion_or_chunks = llama.create_completion(
             prompt=prompt,
@@ -1231,10 +1225,8 @@ def _format_chatglm3(
     return ret
 
 
-def _grammar_for_json(verbose: bool = False):
-    return llama_grammar.LlamaGrammar.from_string(
-        llama_grammar.JSON_GBNF, verbose=verbose
-    )
+def _grammar_for_json():
+    return llama_grammar.LlamaGrammar.from_string(llama_grammar.JSON_GBNF)
 
 
 def _tool_parameter_schema(function):
@@ -1245,30 +1237,29 @@ def _tool_parameter_schema(function):
 
 
 def _grammar_for_json_schema(
-    schema: str, verbose: bool = False, fallback_to_json: bool = True
+    schema: str, *, fallback_to_json: bool = True
 ):
     try:
-        return llama_grammar.LlamaGrammar.from_json_schema(schema, verbose=verbose)
+        return llama_grammar.LlamaGrammar.from_json_schema(schema)
     except Exception as e:
         if fallback_to_json:
-            return _grammar_for_json(verbose=verbose)
+            return _grammar_for_json()
         else:
             raise e
 
 
 def _grammar_for_response_format(
     response_format: llama_types.ChatCompletionRequestResponseFormat,
-    verbose: bool = False,
 ):
     if response_format["type"] != "json_object":
         return None
 
     if "schema" in response_format:
         return _grammar_for_json_schema(
-            json.dumps(response_format["schema"] or {"type": "object"}), verbose=verbose
+            json.dumps(response_format["schema"] or {"type": "object"})
         )
     else:
-        return _grammar_for_json(verbose=verbose)
+        return _grammar_for_json()
 
 
 ### Chat Formats ###
@@ -2008,10 +1999,7 @@ def functionary_chat_handler(
                 grammar_text = llama_grammar.json_schema_to_gbnf(
                     json.dumps(function_body)
                 )
-                grammar = llama_grammar.LlamaGrammar.from_string(
-                    llama_grammar.json_schema_to_gbnf(json.dumps(function_body)),
-                    verbose=llama.verbose,
-                )
+                grammar = llama_grammar.LlamaGrammar.from_string(grammar_text)
                 print(grammar_text)
         except Exception as e:
             if llama.verbose:
@@ -2020,15 +2008,10 @@ def functionary_chat_handler(
                 )
                 print(e)
             with suppress_stdout_stderr(disable=llama.verbose):
-                grammar = llama_grammar.LlamaGrammar.from_string(
-                    llama_grammar.JSON_GBNF,
-                    verbose=llama.verbose,
-                )
+                grammar = _grammar_for_json()
     else:
         with suppress_stdout_stderr(disable=llama.verbose):
-            grammar = llama_grammar.LlamaGrammar.from_string(
-                llama_grammar.JSON_GBNF, verbose=llama.verbose
-            )
+            grammar = _grammar_for_json()
 
     completion: llama_types.Completion = llama.create_completion(
         prompt=new_prompt,
@@ -2392,9 +2375,7 @@ def functionary_v1_v2_chat_handler(
                 grammar_text = llama_grammar.json_schema_to_gbnf(
                     json.dumps(function_body)
                 )
-                grammar = llama_grammar.LlamaGrammar.from_string(
-                    llama_grammar.json_schema_to_gbnf(json.dumps(function_body))
-                )
+                grammar = llama_grammar.LlamaGrammar.from_string(grammar_text)
                 print(grammar_text)
         except Exception as e:
             if llama.verbose:
@@ -2403,9 +2384,7 @@ def functionary_v1_v2_chat_handler(
                 )
                 print(e)
             with suppress_stdout_stderr(disable=llama.verbose):
-                grammar = llama_grammar.LlamaGrammar.from_string(
-                    llama_grammar.JSON_GBNF, verbose=llama.verbose
-                )
+                grammar = _grammar_for_json()
 
         return grammar
 
@@ -3235,12 +3214,10 @@ def chatml_function_calling(
         prompt += f"functions.{tool_name}:\n"
         try:
             grammar = llama_grammar.LlamaGrammar.from_json_schema(
-                json.dumps(_tool_parameter_schema(tool["function"])), verbose=llama.verbose
+                json.dumps(_tool_parameter_schema(tool["function"]))
             )
         except Exception as e:
-            grammar = llama_grammar.LlamaGrammar.from_string(
-                llama_grammar.JSON_GBNF, verbose=llama.verbose
-            )
+            grammar = _grammar_for_json()
             if llama.verbose:
                 print(
                     "Failed to parse function body as JSON schema, falling back to default grammar"
@@ -3329,9 +3306,7 @@ def chatml_function_calling(
         use_infill=use_infill,
         model=model,
         logits_processor=logits_processor,
-        grammar=llama_grammar.LlamaGrammar.from_string(
-            initial_gbnf_tool_grammar, verbose=llama.verbose
-        ),
+        grammar=llama_grammar.LlamaGrammar.from_string(initial_gbnf_tool_grammar),
     )
     completion: llama_types.CreateCompletionResponse = completion_or_chunks  # type: ignore
     text = completion["choices"][0]["text"]
@@ -3367,9 +3342,7 @@ def chatml_function_calling(
                 use_infill=use_infill,
                 model=model,
                 logits_processor=logits_processor,
-                grammar=llama_grammar.LlamaGrammar.from_string(
-                    follow_up_gbnf_tool_grammar, verbose=llama.verbose
-                ),
+                grammar=llama_grammar.LlamaGrammar.from_string(follow_up_gbnf_tool_grammar),
             ),
             stream=stream,
         )
@@ -3384,12 +3357,10 @@ def chatml_function_calling(
             prompt += f"functions.{tool_name}:\n"
             try:
                 grammar = llama_grammar.LlamaGrammar.from_json_schema(
-                    json.dumps(_tool_parameter_schema(tool["function"])), verbose=llama.verbose
+                    json.dumps(_tool_parameter_schema(tool["function"]))
                 )
             except Exception as e:
-                grammar = llama_grammar.LlamaGrammar.from_string(
-                    llama_grammar.JSON_GBNF, verbose=llama.verbose
-                )
+                grammar = _grammar_for_json()
                 if llama.verbose:
                     print(
                         "Failed to parse function body as JSON schema, falling back to default grammar"
@@ -3463,9 +3434,7 @@ def chatml_function_calling(
                 use_infill=use_infill,
                 model=model,
                 logits_processor=logits_processor,
-                grammar=llama_grammar.LlamaGrammar.from_string(
-                    follow_up_gbnf_tool_grammar, verbose=llama.verbose
-                ),
+                grammar=llama_grammar.LlamaGrammar.from_string(follow_up_gbnf_tool_grammar),
             )
             response = cast(llama_types.CreateCompletionResponse, response)
 

@@ -2878,15 +2878,11 @@ class MTMDChatHandler(MTMDBaseHandler):
             schema = tool["function"]["parameters"]
             try:
                 # create grammar from json schema
-                grammar = llama_grammar.LlamaGrammar.from_json_schema(
-                    json.dumps(schema), verbose=llama.verbose
-                )
+                grammar = llama_grammar.LlamaGrammar.from_json_schema(json.dumps(schema))
             except Exception as e:
                 if llama.verbose:
                     print(str(e), file=sys.stderr)
-                grammar = llama_grammar.LlamaGrammar.from_string(
-                    llama_grammar.JSON_GBNF, verbose=llama.verbose
-                )
+                grammar = llama_grammar.LlamaGrammar.from_string(llama_grammar.JSON_GBNF)
 
         completion_or_chunks = llama.create_completion(
             prompt=prompt,
