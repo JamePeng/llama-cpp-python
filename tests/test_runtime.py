@@ -1796,6 +1796,86 @@ def test_llama_cpp_tokenization(vocabulary_model):
     assert output.raw[:len(piece)] == piece and output.raw[len(piece):] == b"###\0"
 
 
+@pytest.mark.parametrize("logprobs", [None, 2])
+def test_streamed_completion_matches_token_prefixes(vocabulary_model, monkeypatch, logprobs):
+    """Replay real SentencePiece tokens, including split UTF-8 and stop sequences."""
+    llm = vocabulary_model
+    prompt = [llm.token_bos()]
+    text = "Hello  world!\n中文 日本語 한국어 🙂 END HERE"
+    ids = llm.tokenize(text.encode(), add_bos=False)
+    if logprobs is not None:
+        scores = np.zeros((len(ids), llm.n_vocab()), dtype=np.single)
+        scores[np.arange(len(ids)), ids] = np.arange(len(ids)) + 1
+        monkeypatch.setattr(llm, "_logits_all", True)
+        monkeypatch.setattr(llm, "scores", scores)
+        monkeypatch.setattr(llm, "n_tokens", len(ids))
+    decode = Mock(wraps=llm._model.detokenize)
+    monkeypatch.setattr(llm._model, "detokenize", decode)
+    monkeypatch.setattr(llm, "generate", lambda *a, **kw: iter(ids + [llm.token_eos()]))
+    for stop in ([], [" END HERE"], ["orld"], [" END HERE!"], ["日本語", "日本"]):
+        options = dict(stop=stop, logprobs=logprobs, max_tokens=100)
+        full = llm.create_completion(prompt, **options)["choices"][0]
+        decode.reset_mock()
+        chunks = [r["choices"][0] for r in llm.create_completion(prompt, stream=True, **options)]
+        expected = text.split(stop[0])[0] if stop else text
+        assert "".join(c["text"] for c in chunks) == full["text"] == expected
+        assert [c["finish_reason"] for c in chunks if c["finish_reason"]] == ["stop"]
+        if logprobs is None:
+            assert decode.call_count == 1
+            continue
+        for key, values in full["logprobs"].items():
+            assert [v for c in chunks[:-1] for v in c["logprobs"][key]] == values
+        offset = len(prompt)
+        for c in chunks[:-1]:
+            info = c["logprobs"]
+            assert "".join(info["tokens"]) == c["text"]
+            for i, piece in enumerate(info["tokens"]):
+                assert info["text_offset"][i] == offset
+                assert info["top_logprobs"][i][piece] == info["token_logprobs"][i]
+                offset += len(piece)
+        if not stop:
+            actual = full["logprobs"]["token_logprobs"]
+            np.testing.assert_allclose(actual, llm.logits_to_logprobs(scores)[np.arange(len(ids)), ids])
+
+
+def test_stream_custom_tokenizer_and_interrupts(vocabulary_model, monkeypatch):
+    """Keep custom prefix decoding, cleanup and pending bytes local to one request."""
+    llm = vocabulary_model
+    prompt = [llm.token_bos()]
+    parts = [b"Hello ", b", ", b"world", b" END", b" HERE"]
+    closed = []
+
+    def decode(tokens, prev_tokens, special):
+        assert prev_tokens == prompt and not special
+        return b"".join(parts[t - 10] for t in tokens).replace(b" ,", b",")
+
+    def generate(*args, **kwargs):
+        try:
+            yield from range(10, 15)
+        finally:
+            closed.append(True)
+
+    monkeypatch.setattr(llm, "tokenizer_", SimpleNamespace(detokenize=decode))
+    monkeypatch.setattr(llm._model, "token_to_piece", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(llm, "generate", generate)
+    monkeypatch.setattr(llm, "n_tokens", 1)
+    monkeypatch.setattr(llm, "reset", Mock())
+    for action in ("abort", "abort-close", "close", "retry"):
+        stream = llm.create_completion(prompt, stream=True, stop=[" END HERE"])
+        assert next(stream)["choices"][0]["text"] == "Hello"
+        if action.startswith("abort"):
+            llm.abort()
+        if action.endswith("close"):
+            stream.close()
+        elif action == "abort":
+            chunks = [c["choices"][0] for c in stream]
+            assert chunks[-1]["finish_reason"] == "abort"
+            assert "".join(c["text"] for c in chunks) == " "
+        else:
+            assert "".join(c["choices"][0]["text"] for c in stream) == ", world"
+    assert len(closed) == 4 and llm.reset.call_count == 2
+
+
 def test_tokenization_overflow_does_not_allocate_retry_buffer(monkeypatch):
     lib, allocations = internals.llama_cpp, []
 

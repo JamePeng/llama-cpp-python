@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import codecs
 import contextlib
 import ctypes
 import fnmatch
@@ -90,6 +91,175 @@ def _format_speculative_duration(seconds: float) -> str:
     if seconds >= 1.0:
         return f"{seconds:.3f} s"
     return f"{seconds * 1000.0:.3f} ms"
+
+
+def _can_stream_pieces(llm: Llama) -> bool:
+    """Use native pieces only when decoding cannot rewrite earlier text."""
+    tokenizer = getattr(llm, "tokenizer_", None)
+    if (
+        type(tokenizer) is not LlamaTokenizer
+        or tokenizer._model is not llm._model
+        or getattr(tokenizer.detokenize, "__func__", None) is not LlamaTokenizer.detokenize
+        or getattr(llm.detokenize, "__func__", None) is not Llama.detokenize
+    ):
+        return False
+
+    # GGUF metadata does not reflect runtime tokenizer overrides.
+    if any(k.startswith("tokenizer.") for k in (getattr(llm, "kv_overrides", None) or {})):
+        return False
+    clean = llm.metadata.get("tokenizer.ggml.clean_spaces")
+    if clean is not None:
+        return clean == "false"
+    # Only opt into known llama-vocab.cpp defaults when the flag is absent.
+    model = llm.metadata.get("tokenizer.ggml.model")
+    return model in ("llama", "gemma4") or (
+        model == "gpt2" and llm.metadata.get("tokenizer.ggml.pre") in (
+            "qwen2", "qwen35", "qwen4", "inkling2",
+        )
+    )
+
+
+def _empty_logprobs() -> CompletionLogprobs:
+    """Allocate independent arrays for a completion or stream chunk."""
+    return {"tokens": [], "text_offset": [], "token_logprobs": [], "top_logprobs": []}
+
+
+class _CompletionStream:
+    """Buffer uncommitted bytes and their token scores for one completion."""
+
+    def __init__(
+        self, llm: Llama, prompt: List[int], offset: int,
+        stops: List[bytes], logprobs: Optional[int],
+    ):
+        """Start byte and score cursors at the end of the prompt."""
+        self.llm = llm
+        self.prompt = prompt
+        self.offset = offset
+        self.score_index = max(0, len(prompt) - 1)
+        self.stops = stops
+        self.logprobs = logprobs
+        self.incremental = _can_stream_pieces(llm)
+        self.pending = b""
+        self.sent = 0
+        # Absolute byte end, selected logprob and alternatives for each pending token.
+        self.rows: Deque[tuple[int, float, Dict[str, float]]] = deque()
+
+    def append(self, tokens: List[int]) -> bool:
+        """Decode one more token and truncate at the first complete stop."""
+        # Let the native decoder handle leading spaces and skipped BOS tokens
+        # until the first visible piece. Custom tokenizers need the full prefix.
+        if self.incremental and (self.sent or self.pending):
+            data = self.pending + self.llm._model.token_to_piece(tokens[-1])
+        else:
+            data = self.llm.detokenize(tokens, prev_tokens=self.prompt)[self.sent:]
+
+        if self.logprobs is not None:
+            self._record_scores(tokens, data)
+        self.pending = data
+        if not self.stops:
+            return False
+        end = _stop_offset(data, self.stops)
+        if end is None:
+            return False
+        self.pending = data[:end]
+        return True
+
+    def _record_scores(self, tokens: List[int], data: bytes) -> None:
+        """Capture scores before a later decode or abort can invalidate the row."""
+        llm = self.llm
+        if self.score_index < 0:
+            self.rows.append((len(data), 0.0, {}))
+            self.score_index += 1
+            return
+        scores = llm.logits_to_logprobs(llm._scores[self.score_index, :])
+        self.score_index += 1
+        token = tokens[-1]
+        top = {}
+        for i in np.argsort(-scores, kind="stable")[:self.logprobs]:
+            if i == token:
+                continue
+            if self.incremental and (self.sent or self.pending):
+                piece = llm._model.token_to_piece(int(i))
+            else:
+                prefix = tokens[:-1] + [int(i)]
+                offset = self.sent + len(self.pending)
+                piece = llm.detokenize(prefix, prev_tokens=self.prompt)[offset:]
+            top[piece.decode("utf-8", errors="ignore")] = float(scores[i])
+
+        # A tokenizer may fold a trailing space into punctuation or replace
+        # a partial UTF-8 character. Only uncommitted boundaries can move.
+        if self.rows and not data.startswith(self.pending):
+            common = 0
+            for before, after in zip(self.pending, data):
+                if before != after:
+                    break
+                common += 1
+            self.rows = deque(
+                (min(end, self.sent + common), prob, choices)
+                for end, prob, choices in self.rows
+            )
+        self.rows.append((self.sent + len(data), float(scores[token]), top))
+
+    def pop(self, final: bool = False) -> Optional[tuple[str, Optional[CompletionLogprobs]]]:
+        """Release complete UTF-8 text, withholding possible stop or cleanup suffixes."""
+        data = self.pending
+        if not data:
+            return None
+        if not final:
+            if not self.incremental:
+                # llama.cpp clean_spaces and custom decoders can revise this tail.
+                for tail in (b" ", b" '", b" 'r", b" 'v", b"\xef\xbf\xbd"):
+                    if data.endswith(tail):
+                        data = data[:-len(tail)]
+                        break
+            keep = 0
+            for stop in self.stops:
+                for size in range(min(len(stop) - 1, len(data)), keep, -1):
+                    if data.endswith(stop[:size]):
+                        keep = size
+                        break
+            if keep:
+                data = data[:-keep]
+
+        text, consumed = codecs.utf_8_decode(data, "ignore", final)
+        if not consumed:
+            return None
+        info: Optional[CompletionLogprobs] = None
+        if self.logprobs is not None:
+            # Never split one token's logprob between two streamed chunks.
+            if not final and consumed < len(self.pending):
+                for boundary, _, _ in reversed(self.rows):
+                    size = boundary - self.sent
+                    if 0 < size <= consumed:
+                        text, complete = codecs.utf_8_decode(data[:size], "ignore", False)
+                        if complete == size:
+                            consumed = size
+                            break
+                else:
+                    return None
+            info = _empty_logprobs()
+            decoder = codecs.getincrementaldecoder("utf-8")("ignore")
+            start = 0
+            while self.rows and start < consumed:
+                boundary, prob, choices = self.rows.popleft()
+                stop_at = min(boundary - self.sent, consumed)
+                piece = decoder.decode(data[start:stop_at])
+                choices[piece] = prob
+                info["tokens"].append(piece)
+                info["text_offset"].append(self.offset)
+                info["token_logprobs"].append(prob)
+                info["top_logprobs"].append(choices)
+                self.offset += len(piece)
+                start = stop_at
+
+        self.sent += consumed
+        self.pending = self.pending[consumed:]
+        return (text, info) if text or info is not None else None
+
+
+def _stop_offset(data: bytes, stops: List[bytes]) -> Optional[int]:
+    """Find the earliest stop, including matches within a single token."""
+    return min((pos for s in stops if (pos := data.find(s)) >= 0), default=None)
 
 
 class AbortCriteria:
@@ -3571,7 +3741,6 @@ class Llama:
             + eos_tokens
         )
         text: bytes = b""
-        returned_tokens: int = 0
         stop = (
             stop if isinstance(stop, list) else [stop] if isinstance(stop, str) else []
         )
@@ -3641,14 +3810,29 @@ class Llama:
                 if self.verbose:
                     print("Llama._create_completion: cache miss", file=sys.stderr)
 
-        if stopping_criteria is None:
-            stopping_criteria = StoppingCriteriaList([AbortCriteria(self._abort_event)])
-        else:
-            stopping_criteria.append(AbortCriteria(self._abort_event))
+        # Keep a caller's criteria reusable across requests and model instances.
+        stopping_criteria = StoppingCriteriaList(stopping_criteria or [])
+        stopping_criteria.append(AbortCriteria(self._abort_event))
 
-        finish_reason = "length"
-        multibyte_fix = 0
-        for token in self.generate(
+        def chunk(
+            value: str, scores: Optional[CompletionLogprobs],
+            reason: Optional[Literal["stop", "length", "abort"]] = None,
+        ) -> CreateCompletionStreamResponse:
+            """Package a text fragment or the single terminal event."""
+            return {
+                "id": completion_id, "object": "text_completion",
+                "created": created, "model": model_name,
+                "choices": [{
+                    "text": value, "index": 0, "logprobs": scores, "finish_reason": reason,
+                }],
+            }
+
+        output = (
+            _CompletionStream(self, prompt_tokens, len(prompt), stop_sequences, logprobs)
+            if stream or logprobs is not None else None
+        )
+        finish_reason: Literal["stop", "length", "abort"] = "length"
+        generated = self.generate(
             prompt_tokens,
             top_k=top_k,
             top_n_sigma=top_n_sigma,
@@ -3691,326 +3875,66 @@ class Llama:
             reasoning_budget_message=reasoning_budget_message,
             reasoning_start_in_prompt=reasoning_start_in_prompt,
             reasoning_start_max_tokens=reasoning_start_max_tokens,
-        ):
-            if (
-                not ignore_eos
-                and llama_cpp_lib.llama_vocab_is_eog(self._model.vocab, token)
-            ):
-                text = self.detokenize(completion_tokens, prev_tokens=prompt_tokens)
+        )
+        try:
+            for token in generated:
+                if self._abort_event.is_set():
+                    break
+                if not ignore_eos and llama_cpp_lib.llama_vocab_is_eog(self._model.vocab, token):
+                    finish_reason = "stop"
+                    break
+
+                completion_tokens.append(token)
+                if output is not None:
+                    if output.append(completion_tokens):
+                        finish_reason = "stop"
+                        break
+                    part = output.pop() if stream else None
+                    if part is not None:
+                        yield chunk(*part)
+                        if self._abort_event.is_set():
+                            break
+                elif stop_sequences:
+                    text = self.detokenize(completion_tokens, prev_tokens=prompt_tokens)
+                    end = _stop_offset(text, stop_sequences)
+                    if end is not None:
+                        text = text[:end]
+                        finish_reason = "stop"
+                        break
+
+                if len(completion_tokens) >= max_tokens:
+                    break
+            else:
+                # generate() returns without yielding when a stopping criterion fires.
                 finish_reason = "stop"
-                break
+        finally:
+            # Reconcile any pending speculative verification, even on iterator.close().
+            close = getattr(generated, "close", None)
+            if close is not None:
+                close()
+            # Cancellation at yield can bypass native abort handling, including
+            # when the caller immediately closes the stream.
+            if stream and self._abort_event.is_set() and self.n_tokens:
+                self.reset()
 
-            if self._abort_event.is_set():
-                text = self.detokenize(completion_tokens, prev_tokens=prompt_tokens)
-                finish_reason = "abort"
-                break
-
-            completion_tokens.append(token)
-
-            all_text = self.detokenize(completion_tokens, prev_tokens=prompt_tokens)
-
-            # Contains multi-byte UTF8
-            for k, char in enumerate(all_text[-3:]):
-                k = 3 - k
-                for num, pattern in [(2, 192), (3, 224), (4, 240)]:
-                    # Bitwise AND check
-                    if num > k and pattern & char == pattern:
-                        multibyte_fix = num - k
-
-            # Stop incomplete bytes from passing
-            if multibyte_fix > 0:
-                multibyte_fix -= 1
-                continue
-
-            any_stop = [s for s in stop_sequences if s in all_text]
-            if len(any_stop) > 0:
-                first_stop = any_stop[0]
-                text = all_text[: all_text.index(first_stop)]
-                finish_reason = "stop"
-                break
-
-            if stream:
-                remaining_tokens = completion_tokens[returned_tokens:]
-                remaining_text = self.detokenize(
-                    remaining_tokens,
-                    prev_tokens=prompt_tokens + completion_tokens[:returned_tokens],
-                )
-                remaining_length = len(remaining_text)
-
-                # We want to avoid yielding any characters from
-                # the generated text if they are part of a stop
-                # sequence.
-                first_stop_position = 0
-                for s in stop_sequences:
-                    for i in range(min(len(s), remaining_length), 0, -1):
-                        if remaining_text.endswith(s[:i]):
-                            if i > first_stop_position:
-                                first_stop_position = i
-                            break
-
-                token_end_position = 0
-
-                if logprobs is not None:
-                    # not sure how to handle this branch when dealing
-                    # with CJK output, so keep it unchanged
-                    for token in remaining_tokens:
-                        if token == bos_token_id:
-                            continue
-                        token_end_position += len(
-                            self.detokenize(
-                                [token],
-                                prev_tokens=prompt_tokens
-                                + completion_tokens[:returned_tokens],
-                            )
-                        )
-                        # Check if stop sequence is in the token
-                        if token_end_position > (
-                            remaining_length - first_stop_position
-                        ):
-                            break
-                        token_str = self.detokenize(
-                            [token],
-                            prev_tokens=prompt_tokens
-                            + completion_tokens[:returned_tokens],
-                        ).decode("utf-8", errors="ignore")
-                        text_offset = len(prompt) + len(
-                            self.detokenize(
-                                completion_tokens[:returned_tokens],
-                                prev_tokens=prompt_tokens
-                                + completion_tokens[:returned_tokens],
-                            ).decode("utf-8", errors="ignore")
-                        )
-                        token_offset = len(prompt_tokens) + returned_tokens
-                        if self._logits_all:
-                            logits = self._scores[token_offset - 1, :]
-                        else:
-                            logits = self._scores[0, :]
-                        current_logprobs = Llama.logits_to_logprobs(logits).tolist()
-                        sorted_logprobs = list(
-                            sorted(
-                                zip(current_logprobs, range(len(current_logprobs))),
-                                reverse=True,
-                            )
-                        )
-                        top_logprob = {
-                            self.detokenize([i]).decode(
-                                "utf-8", errors="ignore"
-                            ): logprob
-                            for logprob, i in sorted_logprobs[:logprobs]
-                        }
-                        top_logprob.update({token_str: current_logprobs[int(token)]})
-                        logprobs_or_none = {
-                            "tokens": [
-                                self.detokenize(
-                                    [token],
-                                    prev_tokens=prompt_tokens
-                                    + completion_tokens[:returned_tokens],
-                                ).decode("utf-8", errors="ignore")
-                            ],
-                            "text_offset": [text_offset],
-                            "token_logprobs": [current_logprobs[int(token)]],
-                            "top_logprobs": [top_logprob],
-                        }
-                        returned_tokens += 1
-                        yield {
-                            "id": completion_id,
-                            "object": "text_completion",
-                            "created": created,
-                            "model": model_name,
-                            "choices": [
-                                {
-                                    "text": self.detokenize(
-                                        [token],
-                                        prev_tokens=prompt_tokens
-                                        + completion_tokens[:returned_tokens],
-                                    ).decode("utf-8", errors="ignore"),
-                                    "index": 0,
-                                    "logprobs": logprobs_or_none,
-                                    "finish_reason": None,
-                                }
-                            ],
-                        }
-                else:
-                    while len(remaining_tokens) > 0:
-                        decode_success = False
-                        for i in range(1, len(remaining_tokens) + 1):
-                            try:
-                                bs = self.detokenize(
-                                    remaining_tokens[:i],
-                                    prev_tokens=prompt_tokens
-                                    + completion_tokens[:returned_tokens],
-                                )
-                                ts = bs.decode("utf-8")
-                                decode_success = True
-                                break
-                            except UnicodeError:
-                                pass
-                        else:
-                            break
-                        if not decode_success:
-                            # all remaining tokens cannot be decoded to a UTF-8 character
-                            break
-                        token_end_position += len(bs)
-                        if token_end_position > (
-                            remaining_length - first_stop_position
-                        ):
-                            break
-                        remaining_tokens = remaining_tokens[i:]
-                        returned_tokens += i
-
-                        yield {
-                            "id": completion_id,
-                            "object": "text_completion",
-                            "created": created,
-                            "model": model_name,
-                            "choices": [
-                                {
-                                    "text": ts,
-                                    "index": 0,
-                                    "logprobs": None,
-                                    "finish_reason": None,
-                                }
-                            ],
-                        }
-
-            if len(completion_tokens) >= max_tokens:
-                text = self.detokenize(completion_tokens, prev_tokens=prompt_tokens)
-                finish_reason = "length"
-                break
-
-        if stopping_criteria is not None and stopping_criteria(
-            self._input_ids, self._scores[-1, :]
-        ):
-            text = self.detokenize(completion_tokens, prev_tokens=prompt_tokens)
-            finish_reason = "stop"
-
-        # If the abort is triggered externally, force the `finish_reason` to be changed to "abort".
         if self._abort_event.is_set():
-            text = self.detokenize(completion_tokens, prev_tokens=prompt_tokens)
             finish_reason = "abort"
 
-        if stream:
-            remaining_tokens = completion_tokens[returned_tokens:]
-            remaining_text = self.detokenize(
-                remaining_tokens,
-                prev_tokens=prompt_tokens + completion_tokens[:returned_tokens],
-            )
-            any_stop = [s for s in stop_sequences if s in remaining_text]
-            if len(any_stop) > 0:
-                end = min(remaining_text.index(stop) for stop in any_stop)
+        logprobs_or_none: Optional[CompletionLogprobs] = None
+        if output is not None:
+            part = output.pop(final=True)
+            if stream:
+                if part is not None:
+                    yield chunk(*part)
+                if self._abort_event.is_set():
+                    finish_reason = "abort"
+                yield chunk("", None, finish_reason)
             else:
-                end = len(remaining_text)
-
-            token_end_position = 0
-            for token in remaining_tokens:
-                token_end_position += len(
-                    self.detokenize(
-                        [token],
-                        prev_tokens=prompt_tokens + completion_tokens[:returned_tokens],
-                    )
-                )
-
-                logprobs_or_none: Optional[CompletionLogprobs] = None
-                if logprobs is not None:
-                    if token == bos_token_id:
-                        continue
-                    token_str = self.detokenize([token]).decode(
-                        "utf-8", errors="ignore"
-                    )
-                    text_offset = len(prompt) + len(
-                        self.detokenize(
-                            completion_tokens[:returned_tokens],
-                            prev_tokens=prompt_tokens
-                            + completion_tokens[:returned_tokens],
-                        )
-                    )
-                    token_offset = len(prompt_tokens) + returned_tokens - 1
-                    if self._logits_all:
-                        logits = self._scores[token_offset, :]
-                    else:
-                        logits = self._scores[0, :]
-                    current_logprobs = Llama.logits_to_logprobs(logits).tolist()
-                    sorted_logprobs = list(
-                        sorted(
-                            zip(current_logprobs, range(len(current_logprobs))),
-                            reverse=True,
-                        )
-                    )
-                    top_logprob = {
-                        self.detokenize([i]).decode("utf-8", errors="ignore"): logprob
-                        for logprob, i in sorted_logprobs[:logprobs]
-                    }
-                    top_logprob.update({token_str: current_logprobs[int(token)]})
-                    logprobs_or_none = {
-                        "tokens": [
-                            self.detokenize([token]).decode("utf-8", errors="ignore")
-                        ],
-                        "text_offset": [text_offset],
-                        "token_logprobs": [current_logprobs[int(token)]],
-                        "top_logprobs": [top_logprob],
-                    }
-
-                if token_end_position >= end:
-                    last_text = self.detokenize([token])
-                    if token_end_position == end - 1:
-                        break
-                    returned_tokens += 1
-                    yield {
-                        "id": completion_id,
-                        "object": "text_completion",
-                        "created": created,
-                        "model": model_name,
-                        "choices": [
-                            {
-                                "text": last_text[
-                                    : len(last_text) - (token_end_position - end)
-                                ].decode("utf-8", errors="ignore"),
-                                "index": 0,
-                                "logprobs": logprobs_or_none,
-                                "finish_reason": None,
-                            }
-                        ],
-                    }
-                    break
-                returned_tokens += 1
-                yield {
-                    "id": completion_id,
-                    "object": "text_completion",
-                    "created": created,
-                    "model": model_name,
-                    "choices": [
-                        {
-                            "text": self.detokenize([token]).decode(
-                                "utf-8", errors="ignore"
-                            ),
-                            "index": 0,
-                            "logprobs": logprobs_or_none,
-                            "finish_reason": None,
-                        }
-                    ],
-                }
-            yield {
-                "id": completion_id,
-                "object": "text_completion",
-                "created": created,
-                "model": model_name,
-                "choices": [
-                    {
-                        "text": "",
-                        "index": 0,
-                        "logprobs": None,
-                        "finish_reason": finish_reason,
-                    }
-                ],
-            }
-            if use_cache and finish_reason != "abort":
-                if self.verbose:
-                    print("Llama._create_completion: cache save", file=sys.stderr)
-                state = self.save_state()
-                self.cache[state.input_ids[:state.n_tokens].tolist()] = state
-                if self.verbose:
-                    print("Llama._create_completion: cache saved", file=sys.stderr)
-            return
+                text_str, logprobs_or_none = part or ("", _empty_logprobs())
+        else:
+            if not stop_sequences:
+                text = self.detokenize(completion_tokens, prev_tokens=prompt_tokens)
+            text_str = text.decode("utf-8", errors="ignore")
 
         if use_cache and finish_reason != "abort":
             if self.verbose:
@@ -4018,80 +3942,35 @@ class Llama:
             state = self.save_state()
             self.cache[state.input_ids[:state.n_tokens].tolist()] = state
 
-        text_str = text.decode("utf-8", errors="ignore")
+        if stream:
+            return
 
         if echo:
-            text_str = prompt + text_str
+            skip_bos = int(bool(prompt_tokens) and prompt_tokens[0] == bos_token_id)
+            prefix = prompt_tokens[skip_bos:]
+            prompt_text = prompt if isinstance(prompt, str) else self.detokenize(prefix).decode("utf-8", "ignore")
+            text_str = prompt_text + text_str
+            if logprobs_or_none is not None and prefix and self.n_tokens >= len(prompt_tokens):
+                # The first echoed token has no preceding prediction.
+                echoed = _CompletionStream(self, [], 0, [], logprobs)
+                echoed.score_index = skip_bos - 1
+                history: List[int] = []
+                for token in prefix:
+                    history.append(token)
+                    echoed.append(history)
+                prompt_part = echoed.pop(final=True)
+                if prompt_part is not None and prompt_part[1] is not None:
+                    info = prompt_part[1]
+                    info["token_logprobs"][0] = None
+                    info["top_logprobs"][0] = None
+                    info["tokens"].extend(logprobs_or_none["tokens"])
+                    info["text_offset"].extend(logprobs_or_none["text_offset"])
+                    info["token_logprobs"].extend(logprobs_or_none["token_logprobs"])
+                    info["top_logprobs"].extend(logprobs_or_none["top_logprobs"])
+                    logprobs_or_none = info
 
         if suffix_token_id < 0 and suffix is not None:
             text_str = text_str + suffix
-
-        logprobs_or_none: Optional[CompletionLogprobs] = None
-        if logprobs is not None:
-            text_offset = 0 if echo else len(prompt)
-            token_offset = 0 if echo else len(prompt_tokens[1:])
-            text_offsets: List[int] = []
-            token_logprobs: List[Optional[float]] = []
-            tokens: List[str] = []
-            top_logprobs: List[Optional[Dict[str, float]]] = []
-
-            if echo:
-                # Remove leading BOS token if exists
-                all_tokens = (
-                    prompt_tokens[1 if prompt_tokens[0] == self.token_bos() else 0 :]
-                    + completion_tokens
-                )
-            else:
-                all_tokens = completion_tokens
-
-            all_token_strs = [
-                self.detokenize([token], prev_tokens=all_tokens[:i]).decode(
-                    "utf-8", errors="ignore"
-                )
-                for i, token in enumerate(all_tokens)
-            ]
-            all_logprobs = Llama.logits_to_logprobs(self._scores)[token_offset:]
-            # TODO: may be able to change this loop to use np.take_along_dim
-            for idx, (token, token_str, logprobs_token) in enumerate(
-                zip(all_tokens, all_token_strs, all_logprobs)
-            ):
-                if token == bos_token_id:
-                    continue
-                text_offsets.append(
-                    text_offset
-                    + len(
-                        self.detokenize(all_tokens[:idx]).decode(
-                            "utf-8", errors="ignore"
-                        )
-                    )
-                )
-                tokens.append(token_str)
-                sorted_logprobs = list(
-                    sorted(
-                        zip(logprobs_token, range(len(logprobs_token))), reverse=True
-                    )
-                )
-                token_logprobs.append(logprobs_token[int(token)])
-                top_logprob: Optional[Dict[str, float]] = {
-                    self.detokenize([i], prev_tokens=all_tokens[:idx]).decode(
-                        "utf-8", errors="ignore"
-                    ): logprob
-                    for logprob, i in sorted_logprobs[:logprobs]
-                }
-                top_logprob.update({token_str: logprobs_token[int(token)]})
-                top_logprobs.append(top_logprob)
-            # Weird idosincracy of the OpenAI API where
-            # token_logprobs and top_logprobs are null for
-            # the first token.
-            if echo and len(all_tokens) > 0:
-                token_logprobs[0] = None
-                top_logprobs[0] = None
-            logprobs_or_none = {
-                "tokens": tokens,
-                "text_offset": text_offsets,
-                "token_logprobs": token_logprobs,
-                "top_logprobs": top_logprobs,
-            }
 
         yield {
             "id": completion_id,
