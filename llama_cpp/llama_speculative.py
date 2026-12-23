@@ -1066,14 +1066,15 @@ class _LlamaModelDraftEngine(LlamaSpecEngine):
 
     @staticmethod
     def _copy_draft_context_params(
-        context_params: Any, pooling_type_unspecified: int
+        context_params: Any, pooling_type_unspecified: int, *, has_draft_model: bool = False
     ) -> Any:
         """Copy target parameters without embedding/pooling mode or MoE caching.
 
         This mirrors ``common_base_params_to_speculative`` in llama.cpp. Draft
         contexts configure hidden-state extraction themselves and must not
         inherit a target embedding request or its pooling behavior. MoE caching
-        is reserved for the target context.
+        is reserved for the target context. Only an internal MTP head inherits
+        the target's file-backed K/V directory.
         """
         params = type(context_params).from_buffer_copy(context_params)
         params.embeddings = False
@@ -1081,6 +1082,8 @@ class _LlamaModelDraftEngine(LlamaSpecEngine):
         # llama.cpp reserves the host-expert device cache for the target context.
         params.moe_cache_size = 0
         params.moe_cache_cpu_share = 0.0
+        # Reassign the string because from_buffer_copy only copies its address.
+        params.kv_offload_dir = None if has_draft_model else context_params.kv_offload_dir
         return params
 
     def _init_model_draft_engine(
@@ -1232,7 +1235,8 @@ class _LlamaModelDraftEngine(LlamaSpecEngine):
         constructing ``LlamaContext``.
         """
         params = self._copy_draft_context_params(
-            context_params, self._llama_cpp_lib.LLAMA_POOLING_TYPE_UNSPECIFIED
+            context_params, self._llama_cpp_lib.LLAMA_POOLING_TYPE_UNSPECIFIED,
+            has_draft_model=bool(self.config.draft_model_path),
         )
         params.n_ctx = target_context.n_ctx()
         if self.config.draft_n_ubatch:
