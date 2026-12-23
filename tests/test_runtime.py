@@ -166,8 +166,9 @@ def test_native_context_parameter_layouts():
             assert (ctypes.sizeof(actual_type), ctypes.alignment(actual_type)) == (ctypes.sizeof(expected_type), ctypes.alignment(expected_type)), (name, field)
 
 
-def test_moe_cache_cpu_share_validation_and_restore(monkeypatch):
+def test_context_cache_options_validation_and_restore(monkeypatch, tmp_path):
     lib, cls = internals.llama_cpp, llama_cpp.Llama
+    assert lib.llama_context_default_params().kv_offload_dir is None
     monkeypatch.setattr(cls, "_Llama__backend_initialized", True)
     defaults = Mock(side_effect=lib.llama_context_params)
     monkeypatch.setattr(lib, "llama_context_default_params", defaults)
@@ -178,26 +179,40 @@ def test_moe_cache_cpu_share_validation_and_restore(monkeypatch):
         with closing(object.__new__(cls)) as model:
             with pytest.raises(ValueError, match="moe_cache_cpu_share"):
                 model.__init__(MODEL, moe_cache_cpu_share=share, verbose=False)
+    monkeypatch.setattr(sys, "platform", "win32")
+    for directory, error in ((tmp_path, "Linux and macOS"), ("bad\0path", "NUL")):
+        with pytest.raises(ValueError, match=f"kv_offload_dir.*{error}"):
+            cls(MODEL, kv_offload_dir=directory, verbose=False)
     defaults.assert_not_called()
     load.assert_not_called()
 
-    for share in (0.0, 0.5, 1.0):
+    # Use a non-ASCII directory to verify filesystem encoding and restoration from saved state.
+    path = tmp_path / "kv-缓存"
+    path.mkdir()
+    for platform, share, directory in (("win32", 0.0, ""), ("linux", 0.5, path), ("darwin", 1.0, str(path))):
+        monkeypatch.setattr(sys, "platform", platform)
+        encoded = os.fsencode(directory) if directory else None
         with closing(object.__new__(cls)) as model:
             with pytest.raises(RuntimeError, match="model load boundary"):
-                model.__init__(MODEL, moe_cache_size=1024, moe_cache_cpu_share=share, verbose=False)
+                model.__init__(MODEL, moe_cache_size=1024, moe_cache_cpu_share=share,
+                               kv_offload_dir=directory, verbose=False)
             assert model.context_params.moe_cache_cpu_share == pytest.approx(share)
+            assert model.context_params.kv_offload_dir == encoded
             model.chat_format = model.chat_handler = model.speculative_config = None
             state = model.__getstate__()
         assert state["moe_cache_cpu_share"] == pytest.approx(share)
+        assert state["kv_offload_dir"] == (str(directory) if directory else None)
 
         legacy = state.copy()
         del legacy["moe_cache_cpu_share"]
-        for settings, expected in ((state, share), (legacy, 0.0)):
+        del legacy["kv_offload_dir"]
+        for settings, expected, kv_dir in ((state, share, encoded), (legacy, 0.0, None)):
             with closing(object.__new__(cls)) as restored:
                 with pytest.raises(RuntimeError, match="model load boundary"):
                     restored.__setstate__(settings)
                 assert restored.context_params.moe_cache_cpu_share == pytest.approx(expected)
                 assert restored.context_params.moe_cache_size == 1024
+                assert restored.context_params.kv_offload_dir == kv_dir
 
 
 @pytest.mark.parametrize("failing_query", ["model_desc", "model_size"])

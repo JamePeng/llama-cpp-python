@@ -160,6 +160,7 @@ class Llama:
         n_outputs_max_per_seq: int = 1,
         moe_cache_size: int = 0,
         moe_cache_cpu_share: float = 0.0,
+        kv_offload_dir: Optional[Union[str, os.PathLike[str]]] = None,
         n_threads: Optional[int] = None,
         n_threads_batch: Optional[int] = None,
         ctx_type: int = llama_cpp_lib.llama_context_type.LLAMA_CONTEXT_TYPE_DEFAULT,
@@ -317,6 +318,9 @@ class Llama:
             moe_cache_cpu_share: Share of MoE cache misses computed on CPU instead
                 of uploaded to GPU, from 0 to 1. Used with moe_cache_size; 0 uploads
                 all misses. Experimental.
+            kv_offload_dir: Directory for a temporary memory-mapped K/V file on
+                supported sparse attention models (Linux and macOS only).
+                None or an empty string disables offloading. Experimental.
             type_k: KV cache data type for K (default: f16)
             type_v: KV cache data type for V (default: f16)
             spm_infill: Use Suffix/Prefix/Middle pattern for infill (instead of Prefix/Suffix/Middle) as some models prefer this.
@@ -372,6 +376,12 @@ class Llama:
             raise ValueError("moe_cache_size must be nonnegative")
         if not 0.0 <= moe_cache_cpu_share <= 1.0:
             raise ValueError("moe_cache_cpu_share must be between 0 and 1")
+        kv_dir = os.fsencode(kv_offload_dir) if kv_offload_dir is not None else None
+        if kv_dir:
+            if b"\x00" in kv_dir:
+                raise ValueError("kv_offload_dir must not contain a NUL byte")
+            if sys.platform not in ("linux", "darwin"):
+                raise ValueError("kv_offload_dir is only supported on Linux and macOS")
         self.rpc_servers = normalize_rpc_servers(rpc_servers)
         if isinstance(rpc_local_devices, (str, bytes)):
             raise TypeError("rpc_local_devices must be a sequence of device names")
@@ -603,6 +613,7 @@ class Llama:
         self.context_params = llama_cpp_lib.llama_context_default_params()
         self.context_params.moe_cache_size = moe_cache_size
         self.context_params.moe_cache_cpu_share = moe_cache_cpu_share
+        self.context_params.kv_offload_dir = kv_dir or None
         self.context_params.n_ctx = n_ctx
         self.context_params.n_batch = self.n_batch
         self.context_params.n_ubatch = min(self.n_batch, n_ubatch)
@@ -4715,6 +4726,7 @@ prompt: The prompt to generate text from.
             )
 
     def __getstate__(self):
+        kv_dir = self.context_params.kv_offload_dir
         return dict(
             model_path=self.model_path,
             model_shards=self.model_shards,
@@ -4748,6 +4760,7 @@ prompt: The prompt to generate text from.
             n_outputs_max_per_seq=self.context_params.n_outputs_max_per_seq,
             moe_cache_size=self.context_params.moe_cache_size,
             moe_cache_cpu_share=self.context_params.moe_cache_cpu_share,
+            kv_offload_dir=os.fsdecode(kv_dir) if kv_dir else None,
             n_threads=self.context_params.n_threads,
             n_threads_batch=self.context_params.n_threads_batch,
             ctx_type=self.context_params.ctx_type,
