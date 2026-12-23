@@ -1014,6 +1014,10 @@ llama_sampler_seq_config_p = ctypes.POINTER(llama_sampler_seq_config)
 #     size_t moe_cache_size; // device cache bytes for host-memory MoE experts, 0 = disabled [EXPERIMENTAL]
 #     float moe_cache_cpu_share; // share of cache misses computed on CPU instead of uploaded [EXPERIMENTAL]
 
+#     // directory for a file that holds the K/V of the sparse attention layers, mapped to host memory, nullptr = off
+#     // Linux and macOS only [EXPERIMENTAL]
+#     const char * kv_offload_dir;
+
 #     // Abort callback
 #     // if it returns true, execution of llama_decode() will be aborted
 #     // currently works only with CPU execution
@@ -1077,6 +1081,7 @@ class llama_context_params(ctypes.Structure):
 
         moe_cache_size (int): Device cache bytes for host-memory MoE experts, split among devices like layers; 0 disables it. Experimental.
         moe_cache_cpu_share (float): Share of MoE cache misses computed on CPU, from 0 to 1; 0 uploads all misses. Experimental.
+        kv_offload_dir (bytes or None): Directory for file-backed sparse attention K/V on Linux and macOS. None disables it.
 
         abort_callback (ggml_abort_callback): abort callback if it returns true, execution of llama_decode() will be aborted
         abort_callback_data (ctypes.ctypes.c_void_p): data for abort_callback
@@ -1123,6 +1128,7 @@ class llama_context_params(ctypes.Structure):
         type_v: int
         moe_cache_size: int
         moe_cache_cpu_share: float
+        kv_offload_dir: Optional[bytes]
         abort_callback: Callable[[ctypes.c_void_p], bool]
         abort_callback_data: ctypes.c_void_p
         embeddings: bool
@@ -1163,6 +1169,7 @@ class llama_context_params(ctypes.Structure):
         ("type_v", ctypes.c_int),
         ("moe_cache_size", ctypes.c_size_t),
         ("moe_cache_cpu_share", ctypes.c_float),
+        ("kv_offload_dir", ctypes.c_char_p),
         ("abort_callback", ggml_abort_callback),
         ("abort_callback_data", ctypes.c_void_p),
         ("embeddings", ctypes.c_bool),
