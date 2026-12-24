@@ -1207,14 +1207,14 @@ class MTMDAudioGenerator(MTMDBaseHandler):
         size = self._mtmd_cpp.mtmd_gen_audio_g2p(self.mtmd_ctx, word.encode("utf-8"), buf, len(buf))
         return buf.value.decode("utf-8") if size > 0 else None
 
-    def _render_tts_prompt(self, llama, text, language, voice, *, allow_phonemes=False):
+    def _render_tts_prompt(self, llama, text, language, voice, *, template_optional=False):
         """Render the model's named TTS template, including native-compatible normalization."""
         from ._utils import make_tts_dict, tts_norm_scan, tts_norm_sub
 
         if not hasattr(self, "_tts_template"):
             source = llama._model.model_chat_template(b"tts")
             if not source:
-                if allow_phonemes:
+                if template_optional:
                     return text
                 raise ValueError("This audio model requires a named 'tts' template in the backbone GGUF")
             # Model dictionaries contain string keys and JSON values; match native skip rules.
@@ -1397,6 +1397,8 @@ class MTMDAudioGenerator(MTMDBaseHandler):
         Pocket TTS requires speaker_reference or a predefined voice and selects
         language from its weights. It uses temperature as the flow noise scale
         (0 disables noise) and ignores token sampling options except seed.
+        Phonon uses predefined voices. Pass language="ja" for Japanese spacing
+        on multilingual weights. Older GGUFs without a TTS template pass text through.
         temperature=None uses 0.8 for backbone sampling and the native model
         default for Pocket and VoxCPM2; an explicit value overrides the relevant stage.
         Soprano uses token sampling and a fixed English voice; omit language
@@ -1491,6 +1493,7 @@ class MTMDAudioGenerator(MTMDBaseHandler):
             types = mtmd.mtmd_gen_audio_type
             is_qwen = info.type == types.MTMD_GEN_AUDIO_TYPE_QWEN3TTS
             is_pocket = info.type == types.MTMD_GEN_AUDIO_TYPE_POCKETTTS
+            is_phonon = is_pocket and info.model_variant == b"phonon"
             is_soprano = info.type == types.MTMD_GEN_AUDIO_TYPE_SOPRANO
             is_chatterbox = info.type == types.MTMD_GEN_AUDIO_TYPE_CHATTERBOX
             is_drama = info.type == types.MTMD_GEN_AUDIO_TYPE_DRAMA3
@@ -1577,7 +1580,9 @@ class MTMDAudioGenerator(MTMDBaseHandler):
                     # Capacity is already physical: seq_id=0 pairs with n_seq_max // 2.
                     if llama._ctx.n_seq_max() < 2 or not llama.context_params.kv_unified:
                         raise ValueError("Chatterbox multilingual requires Llama(n_seq_max=2, kv_unified=True)")
-            if is_pocket and language is not None:
+            if is_phonon and speaker_reference is not None:
+                raise ValueError("Phonon uses predefined voices; omit speaker_reference")
+            if is_pocket and not is_phonon and language is not None:
                 raise ValueError("Pocket TTS language is determined by its weights")
             if is_soprano:
                 if speaker_reference is not None:
@@ -1645,8 +1650,9 @@ class MTMDAudioGenerator(MTMDBaseHandler):
                 cleanup.callback(llama.reset)
                 cleanup.callback(mtmd.mtmd_helper_gen_audio_reset, self._audio_ctx)
                 llama.reset()
-                if not raw_prompt and (is_zonos or is_yue2 or is_phoneme_model):
-                    text = self._render_tts_prompt(llama, text, language, voice, allow_phonemes=is_phoneme_model)
+                template_optional = is_phonon or is_phoneme_model
+                if not raw_prompt and (is_zonos or is_yue2 or template_optional):
+                    text = self._render_tts_prompt(llama, text, language, voice, template_optional=template_optional)
                 prompt = text.encode("utf-8")
                 inp = mtmd.mtmd_helper_gen_audio_inp(
                     stream=False, seq_id=0, prompt=prompt, prompt_len=len(prompt), speaker_ref=speaker,

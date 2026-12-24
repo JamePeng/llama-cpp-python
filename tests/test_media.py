@@ -1656,12 +1656,13 @@ def audio_pipeline(tmp_path, monkeypatch):
     output = ctypes.create_string_buffer(struct.pack("4f", 0.0, 0.1, -0.1, 0.0))
     import io, wave
     state = SimpleNamespace(kind=1, steps=0, fail=None, prompts=[], tokens=[], stop_at=3,
-                            voices=0, multilingual=False, channels=1)
+                            voices=0, variant=None, multilingual=False, channels=1)
 
     def set_input(ctx, ptr):
         inp = ctypes.cast(ptr, ctypes.POINTER(native.mtmd_helper_gen_audio_inp)).contents
         assert inp.stream is False and inp.seq_id == 0
         state.delivery = (inp.speed, inp.loudness)
+        state.language = inp.lang
         state.speaker_ref_text = inp.speaker_ref_text
         state.guidance = (inp.cfg_scale, inp.flow_steps)
         if state.kind not in (8, VOXCPM2):
@@ -1703,7 +1704,8 @@ def audio_pipeline(tmp_path, monkeypatch):
         mtmd_gen_audio_type=native.mtmd_gen_audio_type,
         mtmd_helper_gen_audio_outtype=native.mtmd_helper_gen_audio_outtype,
         mtmd_helper_gen_audio_inp=native.mtmd_helper_gen_audio_inp,
-        mtmd_gen_audio_get_info=lambda ctx: SimpleNamespace(type=state.kind, n_voices=state.voices, n_channels=state.channels),
+        mtmd_gen_audio_get_info=lambda ctx: SimpleNamespace(
+            type=state.kind, model_variant=state.variant, n_voices=state.voices, n_channels=state.channels),
         mtmd_gen_audio_voice_name=Mock(return_value=b"default"),
         mtmd_gen_audio_read_tensor=lambda *args: int(state.multilingual),
         mtmd_helper_gen_audio_init=Mock(return_value=456),
@@ -1868,6 +1870,7 @@ def test_tts_validates_model_and_request_before_decode(audio_pipeline):
         *((TINY_VOCA, {"speed": speed}, "between 0.25 and 4") for speed in (0.24, 4.1)),
         *((kind, {}, "supported TTS") for kind in (0, 9, 10, MOSHI)),
         (2, {}, "requires speaker_reference"),
+        (2, {"voice": "alba", "language": "ja"}, "determined by its weights"),
         (2, {"voice": "alba", "speaker_reference": b"audio"}, "mutually exclusive"),
         (2, {"voice": "missing"}, "Unknown predefined voice"),
         (7, {"voice": "missing"}, "Unknown predefined voice"),
@@ -1915,8 +1918,32 @@ def test_tts_pocket_and_zonos_voice_delivery(audio_pipeline, kind, options):
         backend.mtmd_gen_audio_get_voice.assert_called_with(generator.mtmd_ctx, options.get("voice", "default").encode())
     if kind == 7:
         llama._model.model_chat_template.assert_called_once_with(b"tts")
+    else:
+        llama._model.model_chat_template.assert_not_called()
     factory.assert_not_called()
     llama._model.classifier_free_guidance.assert_not_called()
+
+
+@pytest.mark.parametrize("default_language", [None, "", "ja"])
+def test_tts_phonon_template_and_language(audio_pipeline, default_language):
+    from pathlib import Path
+
+    generator, llama, backend, state, _, _ = audio_pipeline
+    state.kind, state.variant, state.voices = 2, b"phonon", 1
+    template = llama._model.model_chat_template
+    template.return_value = None  # Legacy GGUF without a named template.
+    if default_language is not None:
+        path = Path(__file__).resolve().parents[1] / "vendor/llama.cpp/models/templates/gradium-Phonon-tts.jinja"
+        template.return_value = path.read_text("utf8").replace('default_language = ""', f'default_language = "{default_language}"')
+    text, spaced = "今日はAI123です", "今 日 は AI123 で す 。"
+    for language, raw in ((None, False), ("ja", False), ("en", False), ("ja", True)):
+        generator.create_speech(llama=llama, text=text, language=language, raw_prompt=raw)
+        japanese = default_language is not None and (language or default_language) == "ja"
+        assert state.prompts[-1][0] == (spaced if japanese and not raw else text).encode()
+        assert state.language == (language.encode() if language else None)
+    backend.mtmd_gen_audio_get_voice.assert_called_with(generator.mtmd_ctx, b"default")
+    with pytest.raises(ValueError, match="omit speaker_reference"):
+        generator.create_speech(llama=llama, text=text, speaker_reference=b"audio")
 
 
 @pytest.mark.parametrize("voice,settings,error", [

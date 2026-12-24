@@ -10,6 +10,7 @@ Use the same --model and --mmproj arguments with any of these examples:
   --text "Welcome back" --speaker /path/to/reference.wav    Reference voice
   --text "Welcome back" --speaker /path/to/reference.wav --speaker-text "Good morning."    Qwen ICL
   --text "Welcome back" --voice alba           Pocket weights with predefined voices
+  --text "今日は晴れです。" --language ja --voice default    Multilingual Phonon
   --text "<|speaker:0|> Hello. <|speaker:1|> Welcome back."    Drama 3 speakers
   --text "<|speaker:0|> Welcome back." --speaker /path/to/reference.wav --speaker-text "Good morning."    Drama 3 cloning
   --text "Hello" --speaker voice.wav --speaker-bytes
@@ -26,8 +27,9 @@ Use the same --model and --mmproj arguments with any of these examples:
   --text-file /path/to/song.txt --voice off --cfg --ctx-size 0 --max-frames 0    YuE2
   --text-file /path/to/song.txt --voice off --cfg --ctx-size 0 --max-frames 750  YuE2: up to ~30 s
 
-Pocket selects its language from the weights; omit --language and use an
-appropriate language pack. Soprano uses a fixed English voice: omit --language
+Omit --language for standard Pocket weights. For Phonon, --language ja enables
+Japanese spacing on multilingual weights. Single-language Phonon models use
+their own default. Soprano uses a fixed English voice: omit --language
 and --speaker, and use --max-frames >= 2. Raw PCM includes a JSON metadata sidecar.
 YuE2 allows about 6 minutes; --max-frames 0 uses native limits. Finite budgets
 count score tokens and audio codes together; full/melody planning consumes steps.
@@ -78,7 +80,7 @@ def main():
     voices.add_argument("--voice", help="Predefined voice name, or YuE2 full/melody/off planning mode")
     parser.add_argument("--speaker-text", help="Transcript of --speaker for Qwen3-TTS Base or Drama 3 cloning")
     parser.add_argument("--speaker-bytes", action="store_true", help="Read a local --speaker file as encoded audio bytes")
-    parser.add_argument("--language", help="Qwen/Chatterbox language or Zonos3/Kokoro template language")
+    parser.add_argument("--language", help="Qwen/Chatterbox language or Zonos3/Kokoro/Phonon template language (ja for Japanese spacing)")
     parser.add_argument("--cfg", action="store_true", help="Reserve two total sequences with unified KV for Chatterbox Multilingual or YuE2 guidance")
     parser.add_argument("--format", choices=("wav", "pcm_f32"), default="wav")
     parser.add_argument("--output", help="Output path; multiple requests add a numbered suffix")

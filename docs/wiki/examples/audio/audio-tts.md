@@ -1,7 +1,7 @@
 # Speech synthesis with MTMD
 
 `MTMDAudioGenerator` provides experimental, non-streaming speech synthesis using
-the vendored `mtmd_helper_gen_audio_*` API. It supports Qwen3-TTS, Pocket TTS,
+the vendored `mtmd_helper_gen_audio_*` API. It supports Qwen3-TTS, Pocket TTS, [Phonon](#phonon),
 Soprano, Chatterbox, Drama 3, Zonos3, Kokoro, tiny-voca and VoxCPM2, plus YuE2 song
 generation. Each backbone requires a matching audio generation mmproj. Audio-input models such
 as Qwen3-ASR are not TTS models.
@@ -115,6 +115,25 @@ directory, following the [vendor TTS documentation](../../../../vendor/llama.cpp
 For weights containing predefined voices, pass `voice="alba"` instead of
 `speaker_reference`; the two options cannot be combined. Available names depend
 on the weights. The low-level `mtmd_gen_audio_voice_name` API enumerates them.
+
+### Phonon
+
+Load the Phonon backbone and matching mmproj as in [Usage](#usage). Phonon
+uses the Pocket TTS pipeline with predefined voices. Omit `voice` to use the
+first available voice. Reference audio is unsupported.
+
+For multilingual weights, pass `language="ja"` (CLI `--language ja`) to apply
+Japanese spacing. Single-language weights supply their own default.
+
+```python
+audio = generator.create_speech(llama=llama, text="今日は晴れです。", language="ja")
+audio.save("phonon-ja.wav")
+```
+
+The named `tts` template spaces Japanese characters while keeping ASCII words
+and numbers together. Use `raw_prompt=True` to pass prepared text through.
+Older GGUFs without this template also pass text through. [Reconvert the backbone](../../../../vendor/llama.cpp/docs/multimodal/tts.md#phonon)
+to enable automatic spacing.
 
 ### Zonos3
 
@@ -453,7 +472,7 @@ suffixes. Use `--speaker-bytes` with a local `--speaker` file to demonstrate enc
 reference bytes, or `--format pcm_f32 --output speech.pcm` for raw audio with a JSON
 metadata sidecar. Run `--help` for usage examples.
 
-For Qwen, optionally add `--language en`. For Pocket and Soprano, omit it. Compare the output
+For Qwen, optionally add `--language en`. For standard Pocket and Soprano, omit it. Compare the output
 with `vendor/llama.cpp/tools/tts/tts.cpp` using matching weights, input and sampling
 settings. Check audible content, WAV metadata, repeated requests and truncated
 outputs. Mock pipeline tests cover control flow and ownership, but do not verify
