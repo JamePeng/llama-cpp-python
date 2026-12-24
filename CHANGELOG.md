@@ -5,6 +5,286 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.12] Christmas Edition 🎄 — Faster Sampling and Streaming, Phonon TTS, and API Changes
+
+- Faster sampling in `Llama.generate()`
+
+    Ordinary generation and speculative verification now use
+    `llama_sampler_sample()` when possible. The native sampler reuses its
+    candidate buffer and accepts each token once. Python only updates the
+    token history. Standalone `Llama.sample()`, grammar constraints, custom
+    samplers, reasoning budgets, restored logits and contexts with backend
+    samplers retain their existing behavior.
+
+    **Inkling 2 Mini with DSpark** showed the largest peak throughput gain
+    at **21.46%**. Both paths produced identical output tokens and draft
+    acceptance counts for each configuration.
+
+    | Model | Draft | Elapsed (s) | Output (tok/s) | Throughput gain |
+    | --- | --- | ---: | ---: | ---: |
+    | Qwen3.5-0.8B Q4_K_M | MTP | 6.728 → 6.350 | 304.40 → 322.53 | 5.95% |
+    | Qwen4-35B-A3B Q8_0 + PLE | MTP | 28.623 → 28.225 | 71.55 → 72.56 | 1.41% |
+    | Inkling 2 Mini AD-Q4_K | DFlash2 Q8_0 | 13.953 → 13.793 | 146.77 → 148.48 | 1.16% |
+    | Inkling 2 Mini AD-Q4_K | DSpark Q8_0 | 15.085 → 12.420 | 135.77 → 164.90 | **21.46%** |
+    | Gemma 4 E4B BF16 | MTP Assistant BF16 | 11.391 → 11.143 | 179.79 → 183.80 | 2.23% |
+
+    Values show the fastest of two timed runs per path after warm-up
+    (`33d1c69` → `e553295`) on an RTX 5090. Each run generated 2,048 tokens
+    from the same text prompt with `temperature=0.7`, `top_p=0.9`,
+    `repeat_penalty=1.1`, `seed=17`, `n_ctx=4096` and `draft_n_max=4`.
+    Qwen4 used `n_cpu_moe=16`. Timings cover prompt evaluation and generation.
+    They exclude model loading, tokenization and context reset.
+    [See the run averages and how stopping at EOG affects verification](docs/wiki/modules/LlamaSpeculative.md#interpreting-sampling-benchmarks).
+    On hybrid CPUs, core placement can also affect sampling latency.
+    [P-core and E-core measurements and CPU MoE tuning](docs/wiki/modules/LlamaSpeculative.md#hybrid-cpus-and-speculative-decoding)
+
+- Faster streaming detokenization and whitespace preservation
+
+    Fixed missing spaces between words in streamed text and chat completions
+    with Nanbeige4.3 and other affected tokenizers
+    ([#197](https://github.com/JamePeng/llama-cpp-python/issues/197)).
+    Python now decodes only new token pieces when safe. Custom tokenizers
+    and vocabularies that can rewrite whitespace retain full-prefix decoding.
+    Streaming and non-streaming responses now agree on UTF-8 text, stop
+    sequences and `logprobs` offsets.
+
+    At 2,048 output tokens, Python streaming time fell by **96.9–97.5%**
+    across seven models in fixed-token replay. Each cell shows **before → after**
+    in milliseconds, with the time saved in parentheses.
+
+    | Model vocabulary | 256 tokens | 1,024 tokens | 2,048 tokens |
+    | --- | ---: | ---: | ---: |
+    | Nanbeige4.3-3B | 15.02 → 1.66 (89.0%) | 124.39 → 5.57 (95.5%) | 401.71 → 11.28 (97.2%) |
+    | Qwen3.5-0.8B | 14.94 → 1.41 (90.6%) | 118.94 → 5.76 (95.2%) | 413.45 → 12.99 (96.9%) |
+    | Qwen3.5-9B | 14.77 → 1.39 (90.6%) | 125.09 → 5.48 (95.6%) | 427.35 → 10.77 (97.5%) |
+    | Qwen3.8-27B | 15.01 → 1.47 (90.2%) | 119.97 → 6.03 (95.0%) | 408.48 → 10.52 (97.4%) |
+    | Qwen4-35B-A3B | 16.96 → 1.47 (91.3%) | 114.00 → 5.44 (95.2%) | 409.56 → 10.76 (97.4%) |
+    | Inkling 2 Mini | 14.66 → 1.51 (89.7%) | 140.39 → 5.56 (96.0%) | 421.27 → 11.23 (97.3%) |
+    | Gemma 4 E4B | 14.91 → 1.46 (90.2%) | 131.29 → 5.63 (95.7%) | 426.59 → 10.67 (97.5%) |
+
+    Each model's tokenizer encoded the same English passage. Both versions
+    (`b8b3535` → `44806ce`) replayed identical token IDs for that model.
+    Values are medians of six runs after warm-up. Replay excludes model
+    inference and speculative decoding.
+
+    **Text-only streaming on an RTX 5090 and Intel Core i7-12700KF.**
+    Median throughput rose by **1.16–4.96%** across the 11 configurations shown.
+    Each configuration generated the same 1,024 token IDs
+    before and after the change. Throughput includes inference and Python
+    processing for the 1,023 tokens after the first text fragment.
+
+    | Model and draft | Time to first text (ms) | Output (tok/s) | Throughput change |
+    | --- | ---: | ---: | ---: |
+    | Nanbeige4.3-3B Q8_0 | 15.03 → 14.63 | 153.89 → 161.53 | +4.96% |
+    | Nanbeige4.3-3B Q8_0 + DFlash2 | 33.06 → 33.50 | 219.45 → 228.71 | +4.22% |
+    | Qwen3.5-0.8B Q4_K_M | 21.41 → 20.01 | 713.43 → 748.32 | +4.89% |
+    | Qwen3.5-9B Q8_0 + MTP | 30.18 → 30.77 | 215.99 → 221.43 | +2.52% |
+    | Qwen3.8-27B Q5_K_M | 105.33 → 99.07 | 68.57 → 69.92 | +1.97% |
+    | Qwen3.8-27B Q5_K_M + DFlash2 Q8_0 | 65.46 → 67.01 | 134.16 → 139.78 | +4.19% |
+    | Qwen4-35B-A3B Q8_0 + PLE + MTP (`n_cpu_moe=12`) | 131.19 → 133.08 | 76.13 → 77.51 | +1.81% |
+    | Qwen4-35B-A3B Q8_0 + PLE + MTP (`n_cpu_moe=16`) | 157.39 → 152.19 | 61.10 → 62.27 | +1.93% |
+    | Inkling 2 Mini AD-Q4_K | 79.17 → 90.06 | 144.18 → 145.85 | +1.16% |
+    | Inkling 2 Mini AD-Q4_K + DFlash2 | 111.34 → 103.46 | 162.08 → 169.12 | +4.34% |
+    | Gemma 4 E4B BF16 | 24.87 → 23.79 | 113.83 → 115.90 | +1.82% |
+
+    Values show before → after medians from four paired runs with alternating
+    order after warm-up. Runs used the same prompt, a fresh KV cache, greedy
+    sampling, `ignore_eos=True`, Flash Attention, `n_ctx=2048`, `n_batch=256`
+    and `n_ubatch=128`. Draft limits were 7 for DFlash2, 2 for Qwen3.5 MTP
+    and 4 for Qwen4 MTP. DFlash2 used Q8_0 for Qwen3.8 and BF16 for
+    Nanbeige and Inkling. Both Qwen4 retests used eight CPU threads, with
+    expert weights from the first 12 or 16 layers on the CPU.
+
+    **Multimodal streaming with image input.** On the same hardware, median
+    output throughput rose by **0.96–6.96%** across nine configurations.
+    Median request time fell by **80–267 ms**, even though time to first
+    text varied. Both versions produced identical token IDs and streamed
+    text within each configuration.
+
+    | Model and draft | Time to first text (ms) | Output (tok/s) | Throughput change | Request time saved (ms) |
+    | --- | ---: | ---: | ---: | ---: |
+    | Qwen3.5-0.8B Q4_K_M | 51.05 → 51.79 | 722.47 → 772.77 | +6.96% | 94 |
+    | Qwen3.5-9B Q8_0 + MTP | 116.04 → 113.68 | 221.20 → 226.89 | +2.57% | 120 |
+    | Qwen3.8-27B Q5_K_M | 233.58 → 233.13 | 71.19 → 71.87 | +0.96% | 136 |
+    | Qwen3.8-27B Q5_K_M + DFlash2 Q8_0 | 187.78 → 187.88 | 132.11 → 134.22 | +1.60% | 121 |
+    | Qwen4-35B-A3B Q8_0 + PLE + MTP (`n_cpu_moe=12`) | 1363.37 → 1418.90 | 89.98 → 91.12 | +1.27% | 80 |
+    | Qwen4-35B-A3B Q8_0 + PLE + MTP (`n_cpu_moe=16`) | 1777.44 → 1779.48 | 70.27 → 71.56 | +1.84% | 267 |
+    | Inkling 2 Mini AD-Q4_K | 247.20 → 249.00 | 145.24 → 147.38 | +1.47% | 104 |
+    | Inkling 2 Mini AD-Q4_K + DFlash2 BF16 | 225.57 → 222.85 | 170.16 → 173.34 | +1.87% | 109 |
+    | Gemma 4 E4B BF16 | 76.14 → 83.47 | 120.50 → 123.15 | +2.20% | 182 |
+
+    Values are medians from four paired runs in alternating order after
+    warm-up. Time to first text includes image processing and prompt
+    evaluation. The first nonempty fragment, including any reasoning,
+    starts the throughput measurement. Time saved is the difference
+    between median full request times.
+
+    Each run used `GenericMTMDChatHandler`, a BF16 projector, the same
+    550 × 368 photo and prompt, a fresh KV cache and 1,024 output tokens.
+    We used greedy sampling, Flash Attention, `n_ctx=4096`, `n_batch=512`
+    and `n_ubatch=256`, with the same draft limits as the text-only tests.
+
+    **Qwen4 MTP and time to first token (TTFT).** Follow-up image tests
+    found no consistent TTFT regression from incremental detokenization.
+    The target model spent **98.2–98.6%** of TTFT processing text and image
+    embeddings. Vision encoding took about 10 ms, and MTP skipped media
+    checkpoints. With `n_cpu_moe=12` or `16`, restricting inference to
+    P-cores showed no consistent advantage over default scheduling on the
+    i7-12700KF. [Hybrid CPU tuning](docs/wiki/modules/LlamaSpeculative.md#hybrid-cpus-and-speculative-decoding)
+
+- XTC candidate selection
+
+    - **Before the fix**, Python read the selected index from the start of
+      the original array, even when XTC had skipped candidates. In a 32-token
+      regression test, XTC skipped the first two candidates, but Python
+      returned token ID `0` instead of `2`.
+    - **After the fix**, Python reads the index relative to the remaining
+      candidates and restores the full vocabulary before each draw or grammar
+      retry. Two consecutive draws in the same test now return `2` and `3`
+      as expected.
+
+- Text and multimodal chat
+
+    - Built-in text and MTMD chat handlers now forward `penalty_last_n`,
+      `dynatemp_range`, `dynatemp_exponent`, `min_keep` and `grammar_lazy`.
+      Functionary and ChatML tool calls also pass these options to the sampler.
+    - MTMD chat now supports `assistant_prefill=True` to continue the final
+      assistant message. Supported chat templates honor `add_generation_prompt=False`
+      when the prompt already includes the assistant header.
+    - Chat now applies `active_loras` and `control_vector` during both prefill
+      and generation, including when evaluating images. The model re-evaluates
+      the prompt for each request with adapters and when switching back to
+      the base model to avoid reusing KV state from different weights.
+
+- Phonon and Pocket TTS
+
+    - [Phonon](docs/wiki/examples/audio/audio-tts.md#phonon) now uses the
+      GGUF's `tts` template for Japanese character spacing. Pass `language="ja"`
+      to `create_speech()` or `--language ja` to the CLI for multilingual
+      checkpoints. Single-language checkpoints use their own default.
+    - Older Phonon GGUFs without the template pass text through unchanged.
+      Reconvert the backbone to enable automatic spacing, or use
+      `raw_prompt=True` to bypass the template for prepared text.
+    - Native Phonon and Pocket TTS now recognize CJK, Devanagari and Arabic
+      sentence endings when splitting long inputs. Standard Pocket TTS
+      continues to select its language from the weights.
+
+- KV offloading, model inspection and pooling
+
+    - On Linux and macOS, `Llama(kv_offload_dir=...)` can store sparse
+      attention layers' K/V data in a temporary memory-mapped file on
+      supported models. This experimental option is disabled by default.
+      The directory survives pickling. Internal MTP heads inherit it,
+      while external draft models and MTP sidecars use their own defaults.
+    - [`Llama.n_layer_offload()`](docs/wiki/core/Llama.md#model-inspection),
+      `LlamaModel.n_layer_offload()` and `llama_model_n_layer_offload()` count
+      weight layers for device placement. The count includes NextN layers
+      and excludes extra KV slots that reuse weights. It stays the same
+      on CPU-only runs.
+    - `LLAMA_MAX_POOL_SPANS` exposes the native pooling limit of 64.
+      Use [`n_spans_max()`](docs/wiki/modules/LlamaBatch.md#submission-and-outputs)
+      for the active limit per microbatch. Decision heads can accept up
+      to 1,024 spans.
+
+- Server requests and native timing
+
+    - Both `/v1/completions` and `/v1/chat/completions` now accept
+      [`penalty_last_n`](docs/server.md#repetition-history) in the request body.
+      The default is 64 tokens. Use `0` to disable repetition, frequency and
+      presence penalties or `-1` for the full per-sequence context.
+    - Request validation errors now return HTTP 422 with the invalid field
+      when available. Chat responses without a `refusal` field also pass
+      validation. Both cases previously triggered HTTP 500.
+    - `no_perf=True` now disables native sampler timing in `sample()`,
+      `generate()` and backend draft sampler chains. The Python default
+      remains `False`. Token counts and [speculative decoding statistics](docs/wiki/modules/LlamaSpeculative.md#runtime-statistics)
+      remain available with timing disabled.
+
+- **Breaking changes in 0.4.12** — Native ABI and removed options
+
+    - If you build your own native libraries, rebuild them against the bundled
+      llama.cpp revision. Adding `kv_offload_dir` changed the layout of
+      `llama_context_params` on all platforms, including Windows.
+    - `Llama()` now raises `TypeError` for `use_mmap`, `use_mlock` and
+      `use_direct_io`, even when set to `False`. Omit these flags for automatic
+      loading or select a [`load_mode`](docs/wiki/core/Llama.md#model-load-modes).
+    - Remove `last_n_tokens_size` and `mul_mat_q` from `Llama()` calls. Both
+      keywords now raise `TypeError`. Set `penalty_last_n` on `sample()`,
+      `generate()`, `create_completion()` or `create_chat_completion()` to
+      control repetition history.
+      The backend selects matrix multiplication kernels automatically.
+    - Remove `--last_n_tokens_size` and `--mul_mat_q` from server launch
+      commands and the corresponding keys from
+      [model configuration files](docs/server.md#model-loading-mode).
+    - When restoring older pickles, `Llama` converts legacy loading flags
+      to `load_mode` unless an explicit mode is already present. It discards
+      obsolete `last_n_tokens_size` and `mul_mat_q` values.
+    - Omit `verbose` from the [`LlamaGrammar` factories](docs/wiki/modules/LlamaGrammar.md#constructor)
+      `from_string()`, `from_file()` and `from_json_schema()`. Passing it by
+      keyword or in its former positional slot now raises `TypeError`.
+      `Llama(verbose=...)` still controls model logging.
+
+- Speculative decoding and server configuration
+
+    - **Breaking change in 0.4.12** — Removed `LlamaDraftModel` and the legacy
+      callback path in `Llama.generate()`. Passing `draft_model` to `Llama()`
+      now raises `TypeError`, even if the value is `None`. Omit the keyword
+      to disable drafting. Use `speculative=SpecConfig(...)` for built-in
+      strategies or `speculative=engine` for a custom `LlamaSpecEngine`.
+      [Migration guide](docs/wiki/modules/LlamaSpeculative.md#migrating-to-0412)
+    - New pickles preserve `SpecConfig` and omit the old callback field.
+      Older pickles with `draft_model=None` still load. If a pickle contains
+      a callback, recreate the model with the new interface and save it again.
+    - With `logits_all=True` or `embeddings=True`, speculative decoding now
+      reserves output space for every token in a batch. This prevents short
+      draft limits from leaving too little room for prompt evaluation.
+      Other configurations keep the smaller draft-based limits.
+    - When target and draft models run on different GPUs, DFlash can now
+      gather feature rows on the target device and transfer only the
+      requested rows on supported backends.
+    - **Server upgrade.** Replace `--draft_model prompt-lookup-decoding` with
+      `--draft_model ngram-map-k`. The server now uses `SpecConfig` with a
+      three-token lookup key. `--draft_model_num_pred_tokens` still defaults
+      to 10 and must be at least 1.
+      [Server configuration](docs/wiki/modules/LlamaSpeculative.md#server-configuration)
+
+- README, Wiki and server documentation
+
+    - Updated the [README](README.md) and [sampling reference](docs/wiki/core/Llama.md#sampling-parameters-and-precedence)
+      with chat options, assistant prefill and adapter cache behavior.
+      The control vector example now shows how to pad skipped layers.
+    - Clarified how [native timing](docs/wiki/core/Llama.md#native-performance-timing)
+      differs from logging and how backend draft samplers inherit the
+      target context's `no_perf` setting.
+    - Updated the README and Wiki examples to use `speculative=` and removed
+      obsolete callback parameters from the API reference. The Wiki now opens
+      with engine selection and setup. The [interface reference](docs/wiki/modules/LlamaSpeculative.md#data-classes-and-interfaces)
+      and [Deprecated APIs](docs/wiki/modules/LlamaSpeculative.md#deprecated-apis)
+      sections follow the examples and tuning advice.
+    - Clarified external MTP compatibility, Gemma 4 Assistant multimodal
+      support, DFlash and DFlash2 proposal limits, and DSpark confidence
+      filtering. Updated the Inkling 2 Mini benchmark references.
+    - Aligned the n-gram examples and benchmark help. Only K4V uses
+      `--ngram-min-hits` to decide when to vote. `--ngram-max-entries`
+      limits stored positions in K mode and continuations in K4V mode.
+
+- MTMD batch transfer and Muse Glimmer
+
+    - Native MTMD can now transfer media embeddings directly to
+      `llama_batch_ext` without a host round trip on supported backends.
+      Standard multimodal chat uses this path automatically with the updated
+      native libraries. MTP keeps its existing embedding and position callback.
+    - Use `mtmd_batch_clear()` to reuse a batch and `mtmd_batch_transfer_output()`
+      to append encoded rows with their positions. `mtmd_helper_decode_batch_chunk()`
+      can report each decoded range through `mtmd_helper_post_decode_range_callback`.
+    - `llama_batch_ext_add_embd_tensor()` copies contiguous F32 tensor rows
+      on Windows, Linux and macOS. Callers set positions separately.
+    - Muse Glimmer video frame sampling now matches Transformers, including
+      single-frame inputs. The vision encoder now uses BF16 accumulation
+      for matrix multiplication.
+
+[Compare changes since 0.4.11](https://github.com/JamePeng/llama-cpp-python/compare/6c8a1269034b8da32448e483901d8c47f5ac9be5...b82deb1f012053290878c777acca08242a615337)
+
 ## [0.4.11] Muse Glimmer 1.5 and Wuffs in MTMD, Qwen4 Speculative Decoding Fixes, and Native API Alignment
 
 - MTMD image, video and audio processing
