@@ -2,7 +2,7 @@
 title: llama.cpp ctypes Bindings
 module_name: llama_cpp.llama_cpp
 source_file: llama_cpp/llama_cpp.py
-last_updated: 2026-12-19
+last_updated: 2026-12-25
 version_target: "latest"
 ---
 
@@ -73,7 +73,9 @@ public `Llama` wrappers expose the same methods.
 
 | Native binding | Python method | Result |
 | --- | --- | --- |
-| `llama_model_n_layer(model)` | `n_layer()` | Total layer count. |
+| `llama_model_n_layer(model)` | `n_layer()` | Logical layer count excluding NextN prediction layers. |
+| `llama_model_n_layer_nextn(model)` | `n_layer_nextn()` | Number of NextN prediction layers. |
+| `llama_model_n_layer_offload(model)` | `n_layer_offload()` | Weight layer count for device placement (`uint32_t`). Requires the [staging extension](#optional-staging-extensions). |
 | `llama_model_n_layer_swa(model)` | `n_layer_swa()` | Number of layers using sliding-window attention. |
 | `llama_model_n_swa(model)` | `n_swa()` | Sliding-window size in tokens. |
 | `llama_model_n_embd_nextn(model)` | `n_embd_nextn()` | Floats per NextN/MTP state row. |

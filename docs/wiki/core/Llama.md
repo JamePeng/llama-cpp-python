@@ -3,7 +3,7 @@ title: Llama Class
 module_name: llama_cpp.llama
 source_file: llama_cpp/llama.py
 class_name: Llama
-last_updated: 2026-12-20
+last_updated: 2026-12-25
 version_target: "latest"
 ---
 
@@ -374,8 +374,9 @@ resolved when this instance was created.
 | `n_embd_inp()` | Model | Input embedding width, including any extra input features. |
 | `n_embd_out()` | Model | Output embedding width, which can differ from the hidden dimension. |
 | `n_embd_nextn()` | Model | Width of one [NextN/MTP hidden state](../modules/LlamaSpeculative.md#lower-level-embedding-processing) in floats. |
-| `n_layer()` | Model | Number of layers excluding NextN prediction layers. |
+| `n_layer()` | Model | Logical layer count excluding NextN prediction layers. |
 | `n_layer_nextn()` | Model | Number of NextN prediction layers declared in the GGUF. |
+| `n_layer_offload()` | Model | Weight layers counted for device placement, including NextN and excluding extra KV slots that reuse weights. |
 | `n_layer_swa()` | Model | Number of layers using sliding-window attention (SWA). |
 | `n_swa()` | Model | Sliding-window size in tokens reported by the native backend. |
 | `n_head()` | Model | Attention head count in the first layer. |
@@ -383,6 +384,9 @@ resolved when this instance was created.
 | `n_params()` | Model | Total parameter count, independent of the storage size in bytes. |
 | `n_vocab()` | Model | Number of tokens in the model vocabulary. |
 | `pooling_type()` | Context | Active [pooling mode](../features/embeddings-rerank.md#pooling-modes), such as `LLAMA_POOLING_TYPE_MEAN`. |
+
+Changing `n_gpu_layers` affects where weights are loaded. For the same
+model, `n_layer_offload()` returns the same count even on a CPU-only run.
 
 Before reusing a sequence across two loaded instances, compare
 `source.state_seq_compat_id() == destination.state_seq_compat_id()`.
@@ -404,6 +408,7 @@ try:
     print(f"Hidden size: {llm.n_embd()}")
     print(f"Embedding widths: {llm.n_embd_inp()} input, {llm.n_embd_out()} output")
     print(f"Layers: {llm.n_layer()}, NextN: {llm.n_layer_nextn()}")
+    print(f"Weight layers for device placement: {llm.n_layer_offload()}")
     print(f"SWA: {llm.n_layer_swa()} layers, {llm.n_swa()} tokens per window")
     print(f"First layer: {llm.n_head()} attention heads, {llm.n_head_kv()} KV heads")
     print(f"Parameters: {llm.n_params():,}, vocabulary: {llm.n_vocab():,}")
