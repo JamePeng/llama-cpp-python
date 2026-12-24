@@ -165,6 +165,9 @@ def test_native_context_parameter_layouts():
                 assert actual_type is expected_type, (name, field)
             assert (ctypes.sizeof(actual_type), ctypes.alignment(actual_type)) == (ctypes.sizeof(expected_type), ctypes.alignment(expected_type)), (name, field)
 
+    limit = re.search(r"^#define\s+LLAMA_MAX_POOL_SPANS\s+(\d+)\b", sources["src/llama-ext.h"], re.M)
+    assert limit and llama_cpp.LLAMA_MAX_POOL_SPANS == int(limit[1])
+
 
 def test_context_cache_options_validation_and_restore(monkeypatch, tmp_path):
     lib, cls = internals.llama_cpp, llama_cpp.Llama

@@ -6342,6 +6342,10 @@ def llama_n_spans_max(ctx: llama_context_p, /) -> int:
     ...
 
 
+# define LLAMA_MAX_POOL_SPANS 64
+LLAMA_MAX_POOL_SPANS = 64
+
+
 # LLAMA_API bool llama_batch_ext_set_attn_scope(struct llama_batch_ext * batch, int32_t idx, int32_t scope);
 @ctypes_function_llama_ext(
     [
