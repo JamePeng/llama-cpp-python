@@ -4896,12 +4896,16 @@ prompt: The prompt to generate text from.
         return self._model.n_embd_nextn()
 
     def n_layer(self) -> int:
-        """Return the number of model layers excluding NextN prediction layers."""
+        """Return the logical layer count excluding NextN prediction layers."""
         return self._model.n_layer()
 
     def n_layer_nextn(self) -> int:
         """Return the number of NextN prediction layers declared by the model."""
         return self._model.n_layer_nextn()
+
+    def n_layer_offload(self) -> int:
+        """Count weight layers for device placement, including NextN and excluding extra KV slots."""
+        return self._model.n_layer_offload()
 
     def n_layer_swa(self) -> int:
         """Return the number of layers using sliding-window attention."""

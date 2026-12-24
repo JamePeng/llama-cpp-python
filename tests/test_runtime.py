@@ -303,8 +303,10 @@ def test_model_load_mode_and_context_queries():
     with closing(llama_cpp.Llama(MODEL, vocab_only=True, n_ctx=64, no_alloc=True, verbose=False)) as model:
         state = model.__getstate__()
         assert state["no_alloc"] and state["load_mode"] == mode.LLAMA_LOAD_MODE_NONE
-        assert model.n_layer_swa() == model._model.n_layer_swa() == llama_cpp.llama_model_n_layer_swa(model.model)
-        assert model.n_embd_nextn() == model._model.n_embd_nextn() == llama_cpp.llama_model_n_embd_nextn(model.model)
+        assert llama_cpp.llama_model_n_layer_offload.restype is ctypes.c_uint32
+        for name in ("n_layer", "n_layer_nextn", "n_layer_offload", "n_layer_swa", "n_embd_nextn"):
+            native = getattr(llama_cpp, f"llama_model_{name}")(model.model)
+            assert getattr(model, name)() == getattr(model._model, name)() == native, name
         assert model.uses_kv_rows() is model._ctx.uses_kv_rows() is llama_cpp.llama_uses_kv_rows(model.ctx)
         assert model.n_spans_max() == model._ctx.n_spans_max() == llama_cpp.llama_n_spans_max(model.ctx) > 0
         assert model.state_seq_compat_id() == model._ctx.state_seq_compat_id() == llama_cpp.llama_state_seq_compat_id(model.ctx)
@@ -315,6 +317,8 @@ def test_model_load_mode_and_context_queries():
         assert llama_cpp.llama_model_moe_cache_borrow_n_tokens(model.model, dev) == 0
         assert llama_cpp.llama_get_moe_cache_borrow_size(model.ctx, dev) == 0
         assert isinstance(llama_cpp.llama_get_compute_shareable(model.ctx), bool)
+    with pytest.raises(RuntimeError, match="closed model"):
+        model.n_layer_offload()
     with closing(llama_cpp.Llama(**dict(state, no_alloc=False, load_mode=mode.LLAMA_LOAD_MODE_MMAP))) as model:
         assert model.model_params.load_mode == mode.LLAMA_LOAD_MODE_MMAP
 

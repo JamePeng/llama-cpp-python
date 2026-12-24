@@ -6062,6 +6062,23 @@ def llama_model_n_devices(
     """Return the number of device entries assigned to this model."""
     ...
 
+# LLAMA_API uint32_t llama_model_n_layer_offload(const struct llama_model * model);
+@ctypes_function_llama_ext(
+    [
+        "llama_model_n_layer_offload",
+        "?llama_model_n_layer_offload@@YAIPEBUllama_model@@@Z",
+        "__Z27llama_model_n_layer_offloadPK11llama_model",
+        "_Z27llama_model_n_layer_offloadPK11llama_model",
+    ],
+    [llama_model_p_ctypes],
+    ctypes.c_uint32,
+    required=False,
+)
+def llama_model_n_layer_offload(model: llama_model_p, /) -> int:
+    """Count weight layers for device placement, including NextN and excluding extra KV slots."""
+    ...
+
+
 # LLAMA_API size_t llama_model_lazy_size(const struct llama_model * model);
 @ctypes_function_llama_ext(
     [

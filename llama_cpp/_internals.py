@@ -179,6 +179,12 @@ class LlamaModel:
     def n_layer_nextn(self) -> int:
         return llama_cpp.llama_model_n_layer_nextn(self.model)
 
+    def n_layer_offload(self) -> int:
+        """Return the native weight layer count used for device placement."""
+        if self.model is None:
+            raise RuntimeError("Cannot query offload layers on a closed model")
+        return llama_cpp.llama_model_n_layer_offload(self.model)
+
     def n_layer_swa(self) -> int:
         """Count layers that use sliding-window attention."""
         return llama_cpp.llama_model_n_layer_swa(self.model)
