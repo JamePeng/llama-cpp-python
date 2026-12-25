@@ -63,17 +63,19 @@ def native_manifest(seed_dir: Path, backend: str, version: str) -> dict:
         raise RuntimeError(f"Expected one native wheel in {seed_dir}, found {len(seeds)}")
     with ZipFile(seeds[0]) as wheel:
         names = wheel.namelist()
-        if not any(n.startswith("llama_cpp/lib/") and BACKENDS[backend] in n.lower()
-                   for n in names):
+        available_backends = sorted(
+            key for key, library in BACKENDS.items()
+            if any(n.startswith("llama_cpp/lib/") and library in n.lower() for n in names)
+        )
+        if backend not in available_backends:
             raise RuntimeError(f"Native wheel has no {backend} backend library")
+        if backend == "vulkan" and "rpc" not in available_backends:
+            raise RuntimeError("Native Vulkan wheel has no RPC backend library")
         wheel_info = next(n for n in names if n.endswith(".dist-info/WHEEL"))
         tags = Parser().parsestr(wheel.read(wheel_info).decode()).get_all("Tag", [])
     return {
         "backend": backend,
-        "available_backends": sorted(
-            key for key, library in BACKENDS.items()
-            if any(n.startswith("llama_cpp/lib/") and library in n.lower() for n in names)
-        ),
+        "available_backends": available_backends,
         "backend_version": version,
         "platform": sys.platform,
         "architecture": platform.machine().lower(),
@@ -121,6 +123,8 @@ if sys.argv[2] == "vulkan":
         if not hasattr(library, "ggml_backend_init"):
             raise RuntimeError("Vulkan DLL is missing its ggml_backend_init export")
         print("Vulkan DLL and its dependencies loaded", flush=True)
+        if not _ggml.ggml_backend_load(os.fsencode(lib_dir / "ggml-rpc.dll")):
+            raise RuntimeError("The installed wheel could not load the RPC backend DLL")
     else:
         _ggml.ggml_backend_load_all_from_path(os.fsencode(lib_dir))
         registry = _ggml.ggml_backend_reg_by_name(b"Vulkan")
@@ -130,6 +134,10 @@ if sys.argv[2] == "vulkan":
         if not count:
             raise RuntimeError("The Vulkan backend did not enumerate a device")
         print(f"Registered Vulkan backend with {count} device(s)", flush=True)
+
+    if not _ggml.ggml_backend_reg_by_name(b"RPC"):
+        raise RuntimeError("The installed Vulkan wheel did not register the RPC backend")
+    print("Registered RPC backend", flush=True)
 """
     # Isolated Python excludes the checkout and PYTHONPATH from module lookup.
     with tempfile.TemporaryDirectory(prefix="llama-wheel-check-") as directory:

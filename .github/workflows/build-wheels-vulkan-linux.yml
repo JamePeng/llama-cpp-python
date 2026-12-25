@@ -97,7 +97,7 @@ jobs:
           uv pip install build
           python .github/scripts/package_backend_wheel.py --backend vulkan
 
-      - name: Install and verify the wheel with Mesa lavapipe
+      - name: Install wheel and verify Vulkan with Mesa lavapipe and RPC registration
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers

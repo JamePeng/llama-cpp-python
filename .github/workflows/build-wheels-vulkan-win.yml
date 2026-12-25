@@ -171,7 +171,7 @@ jobs:
           name: vulkan-win-test-loader
           path: ${{ runner.temp }}/vulkan-runtime/Bin
 
-      - name: Install and verify that the Vulkan backend DLL loads
+      - name: Install wheel and verify Vulkan DLL loading and RPC registration
         env:
           VULKAN_SDK: ${{ runner.temp }}/vulkan-runtime
         run: python .github/scripts/package_backend_wheel.py --verify --backend vulkan
