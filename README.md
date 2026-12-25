@@ -404,8 +404,9 @@ The `+vulkan` wheel workflows target **Windows x64** and **Ubuntu 24.04 x64**
 for **Python 3.10–3.14**. Check [GitHub Releases](https://github.com/JamePeng/llama-cpp-python/releases)
 for a wheel matching your platform and Python version.
 
-The wheel needs a compatible GPU driver and a Vulkan 1.2 or newer loader
+Prebuilt wheels need a compatible GPU driver and a Vulkan 1.2 or newer loader
 (`vulkan-1.dll` on Windows or `libvulkan.so.1` from `libvulkan1` on Ubuntu).
+The Vulkan SDK or system development packages are only needed for source builds.
 The Ubuntu build also uses the OpenMP runtime (`libgomp1`).
 
 See the [Wiki Vulkan guide](docs/wiki/install.md#vulkan) for development

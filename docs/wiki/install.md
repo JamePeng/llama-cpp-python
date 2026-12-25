@@ -551,7 +551,8 @@ them to package and check `+vulkan` wheels for Python 3.10–3.14.
 Download the wheel for your platform and Python version from
 [GitHub Releases](https://github.com/JamePeng/llama-cpp-python/releases)
 when available, then install the downloaded file with `python -m pip install`.
-Running a wheel requires the platform loader and a compatible driver.
+Prebuilt wheels need a compatible GPU driver and a Vulkan 1.2 or newer loader.
+The Vulkan SDK or system development packages are only needed for source builds.
 
 ### Verify Vulkan after installation
 
