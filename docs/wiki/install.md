@@ -43,7 +43,7 @@ For most users, the safest installation path is:
 | Requirement | Notes |
 |---|---|
 | Python | Python 3.9 or newer. The package metadata currently lists Python 3.9 through 3.14. |
-| CMake | CMake 3.21 or newer. |
+| CMake | CMake 3.22.1 or newer. |
 | C/C++ compiler | Required because the package builds `llama.cpp` native libraries. |
 | Git | Required when installing from the GitHub repository or cloning recursively. |
 | Backend SDKs | Required only for GPU or accelerator builds, such as CUDA, Vulkan, OpenVINO, ROCm/HIP, or SYCL. |
@@ -227,7 +227,7 @@ Choose one backend path that matches your hardware and installed SDKs.
 | CUDA | `-DGGML_CUDA=on` | Requires NVIDIA CUDA Toolkit matching your driver and GPU. |
 | RPC | `-DGGML_RPC=ON` | Offloads model layers to devices exposed by a compatible `ggml-rpc-server`; see the [RPC guide](features/rpc.md). |
 | Metal | `-DGGML_METAL=on` | Enabled by default on supported macOS builds. Use `-DGGML_METAL=OFF` to disable. |
-| Vulkan | `-DGGML_VULKAN=on` | Requires Vulkan SDK and platform-specific setup. |
+| Vulkan | `-DGGML_VULKAN=ON` | Requires Vulkan headers and the loader development library. See [Vulkan](#vulkan) for platform setup. |
 | OpenVINO | `-DGGML_OPENVINO=ON` | Useful for Intel CPU, GPU, and NPU workflows after OpenVINO environment setup. |
 | HIP / ROCm | `-DGGML_HIP=ON` | For supported AMD GPUs. May require `GPU_TARGETS`. |
 | SYCL | `-DGGML_SYCL=on` | Usually used with Intel oneAPI compilers. |
@@ -479,31 +479,99 @@ not currently expose the CLI's `--device none` selector. Build with
 
 ## Vulkan
 
-Vulkan builds require the Vulkan SDK and any platform-specific environment
-setup required by the SDK.
+Vulkan source builds require CMake **3.22.1 or newer**, Python 3, a C/C++
+toolchain, Vulkan C and C++ headers, and the Vulkan loader development
+library. At runtime, use a Vulkan 1.2 or newer loader and a compatible driver
+for your device.
+
+| Platform | Source build dependencies |
+|---|---|
+| Windows | Visual Studio C++ Build Tools and the LunarG Vulkan SDK. Open a new developer shell after installing the SDK so it can see `VULKAN_SDK`. |
+| Ubuntu / Debian | Install `libvulkan-dev` for the headers and loader development library. Install a Vulkan driver for your device. If you use the LunarG SDK instead of the system development package, source its `setup-env.sh` in the build shell. |
+| macOS | Xcode Command Line Tools and the LunarG Vulkan SDK. Source the SDK's `setup-env.sh` and use a Vulkan implementation such as MoltenVK or KosmicKrisp. See the [vendor macOS setup](../../vendor/llama.cpp/docs/build.md#for-mac-users) for ICD selection. |
+
+### Vulkan build options
+
+| CMake option | Vendor default | Effect |
+|---|---|---|
+| `GGML_VULKAN` | `OFF` | Set to `ON` to build the Vulkan backend. |
+| `GGML_VULKAN_SHADERC_SHARED` | `OFF` | Links Shaderc into the backend by default. Enabling it builds a separate `ggml-vulkan-shaderc` shared library that must be shipped alongside the backend. |
+| `GGML_VULKAN_SHADERC_SOURCE_DIR` | Empty | Uses the pinned sources downloaded by CMake. Set this to a prepared local Shaderc checkout to reuse those sources without fetching them during the build. |
+| `GGML_VULKAN_SHADERS_GEN_TOOLCHAIN` | Empty | Overrides the host toolchain for the shader metadata generator when cross-compiling. |
+| `GGML_VULKAN_DEBUG` | `OFF` | Enables backend debug output. |
+| `GGML_VULKAN_MEMORY_DEBUG` | `OFF` | Enables Vulkan memory diagnostics. |
+| `GGML_VULKAN_SHADER_DEBUG_INFO` | `OFF` | Adds shader debug information. |
+| `GGML_VULKAN_VALIDATE` | `OFF` | Enables support for Vulkan validation layers when available. |
+| `GGML_VULKAN_CHECK_RESULTS` | `OFF` | Checks Vulkan operation results against the CPU reference. |
+| `GGML_VULKAN_RUN_TESTS` | `OFF` | Enables the backend's Vulkan test paths. |
+
+CMake fetches and builds Shaderc **v2026.4**, glslang, SPIRV-Tools, and
+SPIRV-Headers. The build embeds GLSL sources in the backend, and Shaderc
+compiles the required shader variants at runtime. For a local Shaderc build,
+prepare a v2026.4 or newer checkout with `python3 utils/git-sync-deps` and
+pass `-DGGML_VULKAN_SHADERC_SOURCE_DIR=/path/to/shaderc`. See the
+[vendored Vulkan build guide](../../vendor/llama.cpp/docs/build.md#vulkan).
+
+### Install with Vulkan
+
+Run the commands below from the root of a
+[recursive local clone](#install-from-a-local-clone).
+
+On Linux:
 
 ```bash
-CMAKE_ARGS="-DGGML_VULKAN=on" \
-  python -m pip install "llama-cpp-python @ git+https://github.com/JamePeng/llama-cpp-python.git"
+sudo apt-get install libvulkan-dev
+CMAKE_ARGS="-DGGML_VULKAN=ON" python -m pip install .
 ```
 
-On Linux and macOS, make sure the Vulkan SDK setup script has been sourced in
-the same shell session before running `pip install`.
+On Windows PowerShell:
 
-On Windows, install the Vulkan SDK and make sure its environment variables are
-available in the shell that runs the build.
+```powershell
+$env:CMAKE_ARGS = '-DGGML_VULKAN=ON'
+python -m pip install .
+```
 
-On Linux, system packages can also provide the Vulkan loader and shader tools.
-The upstream guide notes that SPIR-V headers may be required separately from
-the Vulkan loader development package on some distributions.
-
-For macOS Vulkan builds, Vulkan usually runs through a Metal translation layer.
-The upstream guide builds Vulkan with Metal disabled:
+On macOS, build with the native Metal backend disabled to test Vulkan through
+the selected translation layer:
 
 ```bash
-CMAKE_ARGS="-DGGML_VULKAN=ON -DGGML_METAL=OFF" \
-  python -m pip install "llama-cpp-python @ git+https://github.com/JamePeng/llama-cpp-python.git"
+CMAKE_ARGS="-DGGML_VULKAN=ON -DGGML_METAL=OFF" python -m pip install .
 ```
+
+### Vulkan wheels
+
+The wheel workflows build the native libraries once per platform, then reuse
+them to package and check `+vulkan` wheels for Python 3.10–3.14.
+
+| Workflow target | Build configuration | Installation check |
+|---|---|---|
+| [Windows x64](../../.github/workflows/build-wheels-vulkan-win.yml) | Windows 2025 runner with LLVM/Clang and LunarG SDK 1.4.357.0 | Loads the installed backend DLL and checks its ggml entry point. A test-only Vulkan loader supplies the runtime dependency on the runner. |
+| [Ubuntu 24.04 x64](../../.github/workflows/build-wheels-vulkan-linux.yml) | System Vulkan development package | Uses Mesa lavapipe to check backend registration and enumerate a Vulkan device. |
+
+Download the wheel for your platform and Python version from
+[GitHub Releases](https://github.com/JamePeng/llama-cpp-python/releases)
+when available, then install the downloaded file with `python -m pip install`.
+Running a wheel requires the platform loader and a compatible driver.
+
+### Verify Vulkan after installation
+
+Run `vulkaninfo --summary` with Vulkan Tools available and check that it lists
+the intended device. Then load a small GGUF model with offload enabled:
+
+```python
+from llama_cpp import Llama
+
+llm = Llama(model_path="./model.gguf", n_gpu_layers="all", verbose=True)
+try:
+    result = llm("Hello", max_tokens=8)
+    print(result["choices"][0]["text"])
+finally:
+    llm.close()
+```
+
+Look for `Vulkan0` (or another Vulkan device name) and a nonzero count of
+offloaded model layers in the logs. This checks actual model offload in
+addition to the wheel's installation check.
 
 ---
 

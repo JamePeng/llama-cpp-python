@@ -1,0 +1,140 @@
+name: Build Wheels (Vulkan) for Ubuntu
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build_native:
+    name: Build native Vulkan libraries for Ubuntu x64
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Install Vulkan development dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential libvulkan-dev libssl-dev ninja-build
+
+      - name: Install uv and Python 3.10
+        uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.10"
+          activate-environment: true
+          enable-cache: true
+
+      - name: Build native libraries and carrier wheel
+        env:
+          CMAKE_GENERATOR: Ninja
+          CMAKE_ARGS: >-
+            -DLLAMA_BUILD_TOOLS=OFF
+            -DGGML_CPU=ON
+            -DGGML_CPU_ALL_VARIANTS=ON
+            -DGGML_BACKEND_DL=ON
+            -DGGML_NATIVE=OFF
+            -DGGML_OPENMP=ON
+            -DGGML_RPC=ON
+            -DGGML_VULKAN=ON
+            -DGGML_VULKAN_SHADERC_SHARED=OFF
+        run: |
+          export CMAKE_BUILD_PARALLEL_LEVEL="$(nproc)"
+          uv build --wheel
+
+      - name: Read package version
+        id: version
+        run: python .github/scripts/package_backend_wheel.py --version >> "$GITHUB_OUTPUT"
+
+      - name: Record native build configuration
+        run: python .github/scripts/package_backend_wheel.py --write-manifest --seed-dir dist --backend vulkan
+
+      - name: Share native build
+        uses: actions/upload-artifact@v6
+        with:
+          name: native-vulkan-linux
+          path: |
+            dist/*.whl
+            dist/native-build.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  package_wheels:
+    name: Package Vulkan Ubuntu wheel for Python ${{ matrix.pyver }}
+    needs: build_native
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        pyver: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install uv and Python ${{ matrix.pyver }}
+        uses: astral-sh/setup-uv@v7
+        with:
+          python-version: ${{ matrix.pyver }}
+          activate-environment: true
+          enable-cache: true
+
+      - name: Download native build
+        uses: actions/download-artifact@v7
+        with:
+          name: native-vulkan-linux
+          path: native-wheel
+
+      - name: Package wheel without native compilation
+        run: |
+          uv pip install build
+          python .github/scripts/package_backend_wheel.py --backend vulkan
+
+      - name: Install and verify the wheel with Mesa lavapipe
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers
+          export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          test -f "$VK_DRIVER_FILES"
+          export GGML_VK_VISIBLE_DEVICES=0
+          python .github/scripts/package_backend_wheel.py --verify --backend vulkan
+
+      - name: Upload wheel
+        uses: actions/upload-artifact@v6
+        with:
+          name: wheels-vulkan-linux-py${{ matrix.pyver }}
+          path: dist/*.whl
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    name: Publish Vulkan Ubuntu wheels
+    needs: [build_native, package_wheels]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download packaged wheels
+        uses: actions/download-artifact@v7
+        with:
+          pattern: wheels-vulkan-linux-py*
+          merge-multiple: true
+          path: dist
+
+      - name: Get current date
+        id: date
+        run: echo "date=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Create release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: dist/*.whl
+          fail_on_unmatched_files: true
+          tag_name: v${{ needs.build_native.outputs.version }}-vulkan-linux-${{ steps.date.outputs.date }}

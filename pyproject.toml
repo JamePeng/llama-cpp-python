@@ -61,7 +61,7 @@ all = [
 [tool.scikit-build]
 wheel.packages = ["llama_cpp"]
 cmake.verbose = true
-cmake.minimum-version = "3.21"
+cmake.minimum-version = "3.22.1"
 minimum-version = "0.5.1"
 sdist.include = [".git", "vendor/llama.cpp/*"]
 

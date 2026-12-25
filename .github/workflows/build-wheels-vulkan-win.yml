@@ -1,0 +1,210 @@
+name: Build Wheels (Vulkan) for Windows
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build_native:
+    name: Build native Vulkan libraries for Windows x64
+    runs-on: windows-2025
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    env:
+      VULKAN_VERSION: "1.4.357.0"
+
+    steps:
+      - name: Enable long paths for Git
+        run: git config --global core.longpaths true
+
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Install Vulkan SDK
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'VulkanSDK-Installer.exe'
+          $url = "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_VERSION.exe"
+          curl.exe --fail --location --retry 3 --output $installer $url
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $expected = '81f474711e9042f4cd22b31b2f7a8870db2e428b21586fb43dd80150be97310d'
+          if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne $expected) {
+            throw 'Unexpected Vulkan SDK installer checksum'
+          }
+          $process = Start-Process -FilePath $installer -ArgumentList '--accept-licenses', '--default-answer', '--confirm-command', 'install' -WindowStyle Hidden -Wait -PassThru
+          if ($process.ExitCode -ne 0) { exit $process.ExitCode }
+          $sdk = "C:\VulkanSDK\$env:VULKAN_VERSION"
+          if (!(Test-Path -LiteralPath "$sdk\Lib\vulkan-1.lib")) {
+            throw "Vulkan import library not found under $sdk"
+          }
+          "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
+
+      - name: Install LLVM
+        run: |
+          choco install llvm --version=22.1.8 --allow-downgrade -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          'C:\Program Files\LLVM\bin' >> $env:GITHUB_PATH
+
+      - name: Locate Visual Studio Build Tools
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$installation) { throw 'Visual Studio x64 C++ tools were not found' }
+          "VS_INSTALL=$installation" >> $env:GITHUB_ENV
+
+      - name: Set up the x64 MSVC toolchain environment
+        shell: cmd
+        run: |
+          call "%VS_INSTALL%\VC\Auxiliary\Build\vcvarsall.bat" x64
+          if errorlevel 1 exit /b 1
+          echo PATH=%PATH%>>%GITHUB_ENV%
+          echo INCLUDE=%INCLUDE%>>%GITHUB_ENV%
+          echo LIB=%LIB%>>%GITHUB_ENV%
+          echo LIBPATH=%LIBPATH%>>%GITHUB_ENV%
+
+      - name: Install uv and Python 3.10
+        uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.10"
+          activate-environment: true
+          enable-cache: true
+
+      - name: Build native libraries and carrier wheel
+        env:
+          CMAKE_GENERATOR: Ninja Multi-Config
+          # Keep the CPU variants independent of a separate OpenMP runtime.
+          CMAKE_ARGS: >-
+            -DCMAKE_TOOLCHAIN_FILE=vendor/llama.cpp/cmake/x64-windows-llvm.cmake
+            -DLLAMA_BUILD_BORINGSSL=ON
+            -DLLAMA_BUILD_TOOLS=OFF
+            -DGGML_CPU=ON
+            -DGGML_CPU_ALL_VARIANTS=ON
+            -DGGML_BACKEND_DL=ON
+            -DGGML_NATIVE=OFF
+            -DGGML_OPENMP=OFF
+            -DGGML_RPC=ON
+            -DGGML_VULKAN=ON
+            -DGGML_VULKAN_SHADERC_SHARED=OFF
+        run: |
+          uv pip install ninja
+          $env:CMAKE_BUILD_PARALLEL_LEVEL = $env:NUMBER_OF_PROCESSORS
+          uv build --wheel
+
+      - name: Read package version
+        id: version
+        run: python .github/scripts/package_backend_wheel.py --version >> $env:GITHUB_OUTPUT
+
+      - name: Record native build configuration
+        run: python .github/scripts/package_backend_wheel.py --write-manifest --seed-dir dist --backend vulkan
+
+      - name: Share native build
+        uses: actions/upload-artifact@v6
+        with:
+          name: native-vulkan-win
+          path: |
+            dist/*.whl
+            dist/native-build.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Prepare the Vulkan loader for wheel verification
+        id: loader
+        run: |
+          $component = "VulkanRT-X64-$env:VULKAN_VERSION-Components"
+          $archive = Join-Path $env:RUNNER_TEMP "$component.zip"
+          $url = "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/$component.zip"
+          curl.exe --fail --location --retry 3 --output $archive $url
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $expected = 'a14672efed15aafc7f5a16572d35cd3a3416eadf670aeee3cdf50ee32d5fbf83'
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
+            throw 'Unexpected Vulkan runtime archive checksum'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+          "path=$env:RUNNER_TEMP\$component\x64\vulkan-1.dll" >> $env:GITHUB_OUTPUT
+
+      - name: Share the test loader separately from the wheel
+        uses: actions/upload-artifact@v6
+        with:
+          name: vulkan-win-test-loader
+          path: ${{ steps.loader.outputs.path }}
+          if-no-files-found: error
+          retention-days: 7
+
+  package_wheels:
+    name: Package Vulkan Windows wheel for Python ${{ matrix.pyver }}
+    needs: build_native
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        pyver: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install uv and Python ${{ matrix.pyver }}
+        uses: astral-sh/setup-uv@v7
+        with:
+          python-version: ${{ matrix.pyver }}
+          activate-environment: true
+          enable-cache: true
+
+      - name: Download native build
+        uses: actions/download-artifact@v7
+        with:
+          name: native-vulkan-win
+          path: native-wheel
+
+      - name: Package wheel without native compilation
+        run: |
+          uv pip install build
+          python .github/scripts/package_backend_wheel.py --backend vulkan
+
+      - name: Download Vulkan test loader
+        uses: actions/download-artifact@v7
+        with:
+          name: vulkan-win-test-loader
+          path: ${{ runner.temp }}/vulkan-runtime/Bin
+
+      - name: Install and verify that the Vulkan backend DLL loads
+        env:
+          VULKAN_SDK: ${{ runner.temp }}/vulkan-runtime
+        run: python .github/scripts/package_backend_wheel.py --verify --backend vulkan
+
+      - name: Upload wheel
+        uses: actions/upload-artifact@v6
+        with:
+          name: wheels-vulkan-win-py${{ matrix.pyver }}
+          path: dist/*.whl
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    name: Publish Vulkan Windows wheels
+    needs: [build_native, package_wheels]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download packaged wheels
+        uses: actions/download-artifact@v7
+        with:
+          pattern: wheels-vulkan-win-py*
+          merge-multiple: true
+          path: dist
+
+      - name: Get current date
+        id: date
+        run: echo "date=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Create release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: dist/*.whl
+          fail_on_unmatched_files: true
+          tag_name: v${{ needs.build_native.outputs.version }}-vulkan-win-${{ steps.date.outputs.date }}

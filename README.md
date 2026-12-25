@@ -94,7 +94,7 @@ Requirements:
       - Linux: gcc or clang
       - Windows: [`Visual Studio 2022 Build Tools`](https://download.visualstudio.microsoft.com/download/pr/6efb3484-905b-485c-8b5f-9d3a5f39e731/07908cd6d91e75b8ea4339d8f2cfa6e8d8bb4fd706af7b918ae391cd6fc2a066/vs_BuildTools.exe) or `MinGW`
       - MacOS: Xcode
-  - CMake 3.21+
+  - CMake 3.22.1+
   - Git
 
 To install the package, run:
