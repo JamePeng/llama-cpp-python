@@ -561,6 +561,10 @@ loader.
 
 The Vulkan SDK or system development packages are only needed for source builds.
 
+Intel Arc A-Series and B-Series GPUs support Vulkan. On Windows, use the
+official Intel graphics driver. On Ubuntu, use Mesa's ANV driver, provided by
+`mesa-vulkan-drivers`, with a kernel and Mesa version that support your GPU.
+
 ### Verify Vulkan after installation
 
 Run `vulkaninfo --summary` with Vulkan Tools available and check that it lists

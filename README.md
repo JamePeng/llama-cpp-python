@@ -411,6 +411,9 @@ On Ubuntu, if the loader (`libvulkan.so.1`) is missing, install it with
 The Vulkan SDK or system development packages are only needed for source builds.
 The Ubuntu build also uses the OpenMP runtime (`libgomp1`).
 
+Intel Arc A-Series and B-Series GPUs support Vulkan. Use the official Intel
+graphics driver on Windows and Mesa ANV on Ubuntu.
+
 See the [Wiki Vulkan guide](docs/wiki/install.md#vulkan) for development
 dependencies, source builds, and steps to verify Vulkan offload.
 
