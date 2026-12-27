@@ -240,13 +240,31 @@ def test_server_context_options_reach_model(monkeypatch):
     add_args_from_model(parser, ModelSettings)
     load = Mock()
     monkeypatch.setattr(llama_cpp, "Llama", load)
-    for option, value, expected in (("--act-type", "bf16", 30), ("--type_act", "0", 0)):
-        args = parser.parse_args(["--model", MODEL, option, value])
+    monkeypatch.setenv("N_THREADS", "-1")
+    monkeypatch.setenv("N_THREADS_BATCH", "-1")
+    for option, value, expected, layers, numa in (
+        ("--act-type", "bf16", 30, "all", "2"), ("--type_act", "0", 0, "auto", "false"),
+    ):
+        args = parser.parse_args([
+            "--model", MODEL, option, value, "--n_gpu_layers", layers, "--numa", numa,
+            "--kv_overrides", "text=str:a:b=c", "flag=bool:false", "count=int:2", "scale=float:0.5",
+        ])
         LlamaProxy.load_llama_from_model_settings(parse_model_from_args(ModelSettings, args))
-        assert load.call_args.kwargs["type_act"] == expected
+        params = load.call_args.kwargs
+        assert params["type_act"] == expected
+        assert params["n_gpu_layers"] == (-2 if layers == "all" else -1)
+        assert params["numa"] == (2 if numa == "2" else False)
+        assert params["n_threads"] == params["n_threads_batch"] == multiprocessing.cpu_count()
+        assert params["kv_overrides"] == dict(text="a:b=c", flag=False, count=2, scale=0.5)
     for value in (False, "f16", 1, 30.0):
         with pytest.raises(ValueError, match="type_act"):
             ModelSettings(model=MODEL, type_act=value)
+    for option, invalid in (("numa", 5), ("n_gpu_layers", -3), ("n_threads", -2)):
+        with pytest.raises(ValueError, match=option):
+            ModelSettings(model=MODEL, **{option: invalid})
+    for entry in ("missing=type", "flag=bool:typo", "count=int:bad", "=str:no-key"):
+        with pytest.raises(ValueError, match="kv_overrides"):
+            LlamaProxy.load_llama_from_model_settings(ModelSettings(model=MODEL, kv_overrides=[entry]))
 
 
 @pytest.mark.parametrize("failing_query", ["model_desc", "model_size"])

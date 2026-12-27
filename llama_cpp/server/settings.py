@@ -2,14 +2,13 @@ from __future__ import annotations
 
 import multiprocessing
 
-from typing import Optional, List, Literal, Union, Dict, cast
-from typing_extensions import Self
+from typing import Optional, List, Literal, Union
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings
 
 import llama_cpp
-from llama_cpp.llama import _validate_type_act
+from llama_cpp.llama import Llama, _validate_type_act
 
 # Disable warning for model and model_alias settings
 BaseSettings.model_config["protected_namespaces"] = ()
@@ -28,8 +27,8 @@ class ModelSettings(BaseSettings):
     # Model Params
     n_gpu_layers: int = Field(
         default=0,
-        ge=-1,
-        description="The number of layers to put on the GPU. The rest will be on the CPU. Set -1 to move all to GPU.",
+        ge=-2,
+        description="GPU layers to offload. Use 0 for CPU, auto (-1) or all (-2).",
     )
     split_mode: int = Field(
         default=llama_cpp.llama_split_mode.LLAMA_SPLIT_MODE_LAYER,
@@ -65,7 +64,7 @@ class ModelSettings(BaseSettings):
     )
     kv_overrides: Optional[List[str]] = Field(
         default=None,
-        description="List of model kv overrides in the format key=type:value where type is one of (bool, int, float). Valid true values are (true, TRUE, 1), otherwise false.",
+        description="Model metadata overrides in key=type:value format (bool, int, float or str).",
     )
     rpc_servers: Optional[str] = Field(
         default=None,
@@ -92,12 +91,12 @@ class ModelSettings(BaseSettings):
     n_threads: int = Field(
         default=max(multiprocessing.cpu_count() // 2, 1),
         ge=1,
-        description="The number of threads to use. Use -1 for max cpu threads",
+        description="Generation threads. Use -1 for all logical CPUs.",
     )
     n_threads_batch: int = Field(
         default=max(multiprocessing.cpu_count(), 1),
         ge=0,
-        description="The number of threads to use when batch processing. Use -1 for max cpu threads",
+        description="Batch processing threads. Use -1 or 0 for all logical CPUs.",
     )
     rope_scaling_type: int = Field(
         default=llama_cpp.llama_rope_scaling_type.LLAMA_ROPE_SCALING_TYPE_UNSPECIFIED,
@@ -148,7 +147,7 @@ class ModelSettings(BaseSettings):
     # Backend Params
     numa: Union[bool, int] = Field(
         default=False,
-        description="Enable NUMA support.",
+        description="NUMA strategy. Use false to disable, true to distribute or a strategy ID (0-4).",
     )
     # Chat Format Params
     chat_format: Optional[str] = Field(
@@ -229,18 +228,25 @@ class ModelSettings(BaseSettings):
             value = int(value) if value.isdecimal() else names.get(value.lower(), value)
         return _validate_type_act(value)
 
-    @model_validator(
-        mode="before"
-    )  # pre=True to ensure this runs before any other validation
-    def set_dynamic_defaults(self) -> Self:
-        # If n_threads or n_threads_batch is -1, set it to multiprocessing.cpu_count()
-        cpu_count = multiprocessing.cpu_count()
-        values = cast(Dict[str, int], self)
-        if values.get("n_threads", 0) == -1:
-            values["n_threads"] = cpu_count
-        if values.get("n_threads_batch", 0) == -1:
-            values["n_threads_batch"] = cpu_count
-        return self
+    @field_validator("n_gpu_layers", mode="before")
+    @classmethod
+    def parse_gpu_layers(cls, value):
+        """Use the same offload names and numeric IDs as Llama."""
+        return Llama._parse_n_gpu_layers(value) if isinstance(value, str) else value
+
+    @field_validator("n_threads", "n_threads_batch", mode="before")
+    @classmethod
+    def resolve_threads(cls, value):
+        """Resolve -1 before range validation, including environment strings."""
+        return multiprocessing.cpu_count() if value in (-1, "-1") else value
+
+    @field_validator("numa")
+    @classmethod
+    def validate_numa(cls, value):
+        """Keep boolean shortcuts and reject unknown native strategy IDs."""
+        if not 0 <= value < llama_cpp.GGML_NUMA_STRATEGY_COUNT:
+            raise ValueError("Invalid NUMA strategy")
+        return value
 
 
 class ServerSettings(BaseSettings):

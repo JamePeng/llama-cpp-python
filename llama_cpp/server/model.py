@@ -8,7 +8,24 @@ import llama_cpp
 import llama_cpp.llama_speculative as llama_speculative
 import llama_cpp.llama_tokenizer as llama_tokenizer
 
+from llama_cpp.server.cli import _parse_bool_arg
 from llama_cpp.server.settings import ModelSettings
+
+
+def _parse_kv_overrides(entries: List[str]) -> Dict[str, Union[bool, int, float, str]]:
+    """Parse typed metadata overrides without splitting delimiters inside strings."""
+    overrides = {}
+    converters = {"bool": _parse_bool_arg, "int": int, "float": float, "str": str}
+    for entry in entries:
+        key, _, typed = entry.partition("=")
+        kind, separator, value = typed.partition(":")
+        if not key or not separator or kind not in converters:
+            raise ValueError("Expected kv_overrides in key=type:value format (bool, int, float or str)")
+        try:
+            overrides[key] = converters[kind](value)
+        except ValueError as exc:
+            raise ValueError(f"Invalid {kind} value for kv_overrides key {key!r}") from exc
+    return overrides
 
 
 def _create_prompt_cache(settings: ModelSettings):
@@ -272,25 +289,6 @@ class LlamaProxy:
                 ngram_size_m=settings.draft_model_num_pred_tokens,
             )
 
-        kv_overrides: Optional[Dict[str, Union[bool, int, float, str]]] = None
-        if settings.kv_overrides is not None:
-            assert isinstance(settings.kv_overrides, list)
-            kv_overrides = {}
-            for kv in settings.kv_overrides:
-                key, value = kv.split("=")
-                if ":" in value:
-                    value_type, value = value.split(":")
-                    if value_type == "bool":
-                        kv_overrides[key] = value.lower() in ["true", "1"]
-                    elif value_type == "int":
-                        kv_overrides[key] = int(value)
-                    elif value_type == "float":
-                        kv_overrides[key] = float(value)
-                    elif value_type == "str":
-                        kv_overrides[key] = value
-                    else:
-                        raise ValueError(f"Unknown value type {value_type}")
-
         import functools
 
         kwargs = {}
@@ -317,7 +315,10 @@ class LlamaProxy:
             check_tensors=settings.check_tensors,
             use_extra_bufts=settings.use_extra_bufts,
             no_host=settings.no_host,
-            kv_overrides=kv_overrides,
+            kv_overrides=(
+                _parse_kv_overrides(settings.kv_overrides)
+                if settings.kv_overrides is not None else None
+            ),
             rpc_servers=settings.rpc_servers,
             rpc_local_devices=settings.rpc_local_devices,
             # Context Params

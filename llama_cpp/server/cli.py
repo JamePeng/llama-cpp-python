@@ -60,11 +60,12 @@ def add_args_from_model(parser: argparse.ArgumentParser, model: Type[BaseModel])
 
     for name, field in model.model_fields.items():
         description = field.description
-        if field.default and description and not field.is_required():
+        if not field.is_required() and field.default is not None and description:
             description += f" (default: {field.default})"
-        if name == "type_act":
-            # Match llama.cpp's spelling as well as the Python settings field.
-            parser.add_argument("--type_act", "--act-type", dest=name, help=description)
+        if name in ("type_act", "n_gpu_layers", "numa"):
+            # Let ModelSettings resolve named values and numeric strategies consistently.
+            aliases = ["--act-type"] if name == "type_act" else []
+            parser.add_argument(f"--{name}", *aliases, dest=name, help=description)
             continue
         base_type = (
             _get_base_type(field.annotation) if field.annotation is not None else str
