@@ -44,6 +44,7 @@ if TYPE_CHECKING:
 _INT32_MAX = (1 << 31) - 1
 _DETOKENIZE_SMALL_BUFFER_SIZE = 128
 _DetokenizeSmallBuffer = ctypes.c_char * _DETOKENIZE_SMALL_BUFFER_SIZE
+_TokenPieceBuffer = ctypes.c_char * 32
 
 
 class LlamaDecodeAbort(RuntimeError):
@@ -453,9 +454,9 @@ class LlamaModel:
         Convert a single token to bytes.
         Optimized to handle dynamic resizing for ultra-long tokens.
         """
-        size = 32
-        buf = (ctypes.c_char * size)()
-        n = llama_cpp.llama_token_to_piece(self.vocab, token, buf, size, 0, special)
+        # Reuse the ctypes array type, keeping the actual buffer local to this call.
+        buf = _TokenPieceBuffer()
+        n = llama_cpp.llama_token_to_piece(self.vocab, token, buf, len(buf), 0, special)
 
         # If the token is very long (returns a negative number), redistribute it according to the returned size.
         if n < 0:

@@ -175,7 +175,7 @@ class _CompletionStream:
         self.score_index = max(0, len(prompt) - 1)
         self.stops = stops
         self.logprobs = logprobs
-        self.incremental = _can_stream_pieces(llm)
+        self.token_to_piece = llm._model.token_to_piece if _can_stream_pieces(llm) else None
         self.tags = tags or {}
         self.pending = b""
         self.sent = 0
@@ -186,9 +186,9 @@ class _CompletionStream:
         """Decode one more token and truncate at the first complete stop."""
         # Let the native decoder handle leading spaces and skipped BOS tokens
         # until the first visible piece. Custom tokenizers need the full prefix.
-        if self.incremental and (self.sent or self.pending):
+        if self.token_to_piece is not None and (self.sent or self.pending):
             # Only consult the allowlist when llama.cpp skipped a piece.
-            piece = self.llm._model.token_to_piece(tokens[-1]) or self.tags.get(tokens[-1], b"")
+            piece = self.token_to_piece(tokens[-1]) or self.tags.get(tokens[-1], b"")
             data = self.pending + piece
         else:
             data = _decode_completion(self.llm, tokens, self.prompt, self.tags)[self.sent:]
@@ -218,8 +218,8 @@ class _CompletionStream:
         for i in np.argsort(-scores, kind="stable")[:self.logprobs]:
             if i == token:
                 continue
-            if self.incremental and (self.sent or self.pending):
-                piece = llm._model.token_to_piece(int(i)) or self.tags.get(int(i), b"")
+            if self.token_to_piece is not None and (self.sent or self.pending):
+                piece = self.token_to_piece(int(i)) or self.tags.get(int(i), b"")
             else:
                 prefix = tokens[:-1] + [int(i)]
                 offset = self.sent + len(self.pending)
@@ -246,7 +246,7 @@ class _CompletionStream:
         if not data:
             return None
         if not final:
-            if not self.incremental:
+            if self.token_to_piece is None:
                 # llama.cpp clean_spaces and custom decoders can revise this tail.
                 for tail in (b" ", b" '", b" 'r", b" 'v", b"\xef\xbf\xbd"):
                     if data.endswith(tail):
@@ -297,9 +297,9 @@ class _CompletionStream:
         return (text, info) if text or info is not None else None
 
 
-def _stop_offset(data: bytes, stops: List[bytes]) -> Optional[int]:
+def _stop_offset(data: Union[bytes, bytearray], stops: List[bytes], start: int = 0) -> Optional[int]:
     """Find the earliest stop, including matches within a single token."""
-    return min((pos for s in stops if (pos := data.find(s)) >= 0), default=None)
+    return min((pos for s in stops if (pos := data.find(s, start)) >= 0), default=None)
 
 
 class AbortCriteria:
@@ -3868,12 +3868,17 @@ class Llama:
             }
 
         tags = _reasoning_pieces(self, reasoning_start, reasoning_end)
-        collect = bool(tags and stop_sequences and not stream and logprobs is None)
-        fragments: List[str] = []
         output = (
             _CompletionStream(self, prompt_tokens, len(prompt), stop_sequences, logprobs, tags)
-            if stream or logprobs is not None or collect else None
+            if stream or logprobs is not None else None
         )
+        # For native non-streaming output, keep one UTF-8 buffer and decode
+        # once. Tokenizers that can rewrite earlier text need the full prefix.
+        buffer = None
+        if output is None and tags and stop_sequences and _can_stream_pieces(self):
+            buffer = bytearray()
+            token_to_piece = self._model.token_to_piece
+            overlap = max(0, max(map(len, stop_sequences)) - 1)
         finish_reason: Literal["stop", "length", "abort"] = "length"
         generated = self.generate(
             prompt_tokens,
@@ -3932,16 +3937,25 @@ class Llama:
                     if output.append(completion_tokens):
                         finish_reason = "stop"
                         break
-                    part = output.pop() if stream or collect else None
+                    part = output.pop() if stream else None
                     if part is not None:
-                        if collect:
-                            fragments.append(part[0])
-                        else:
-                            yield chunk(*part)
+                        yield chunk(*part)
                         if self._abort_event.is_set():
                             break
+                elif buffer is not None:
+                    # A new match can only start in the overlap or the new piece.
+                    start = max(0, len(buffer) - overlap)
+                    if buffer:
+                        buffer.extend(token_to_piece(token) or tags.get(token, b""))
+                    else:
+                        buffer.extend(_decode_completion(self, completion_tokens, prompt_tokens, tags))
+                    end = _stop_offset(buffer, stop_sequences, start)
+                    if end is not None:
+                        del buffer[end:]
+                        finish_reason = "stop"
+                        break
                 elif stop_sequences:
-                    text = self.detokenize(completion_tokens, prev_tokens=prompt_tokens)
+                    text = _decode_completion(self, completion_tokens, prompt_tokens, tags)
                     end = _stop_offset(text, stop_sequences)
                     if end is not None:
                         text = text[:end]
@@ -3975,12 +3989,10 @@ class Llama:
                 if self._abort_event.is_set():
                     finish_reason = "abort"
                 yield chunk("", None, finish_reason)
-            elif collect:
-                if part is not None:
-                    fragments.append(part[0])
-                text_str = "".join(fragments)
             else:
                 text_str, logprobs_or_none = part or ("", _empty_logprobs())
+        elif buffer is not None:
+            text_str = buffer.decode("utf-8", errors="ignore")
         else:
             if not stop_sequences:
                 text = _decode_completion(self, completion_tokens, prompt_tokens, tags)

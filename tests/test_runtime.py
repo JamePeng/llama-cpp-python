@@ -1858,9 +1858,17 @@ def test_completion_preserves_only_configured_reasoning_controls(monkeypatch):
         llm._logits_all, llm.n_tokens = True, len(ids)
         llm.scores = np.zeros((len(ids), llm.n_vocab()), dtype=np.single)
         llm.scores[:, ids[-2]] = 1  # Include the closing tag in top alternatives.
-        for stop, scores in (([], None), ([end], None), (["absent"], None), ([], 1)):
+        decode = Mock(wraps=llm._model.detokenize)
+        monkeypatch.setattr(llm._model, "detokenize", decode)
+        for stop, scores in (
+            ([], None), ([end], None), (["absent"], None), ([""], None), ([f"lo{end} wo"], None), ([], 1),
+        ):
             opts = dict(reasoning_start=start, reasoning_end=end, stop=stop, logprobs=scores)
+            decode.reset_mock()
             full = llm.create_completion(prompt, **opts)["choices"][0]
+            if scores is None:
+                assert decode.call_count == 1
+            decode.reset_mock()
             chunks = [c["choices"][0] for c in llm.create_completion(prompt, stream=True, **opts)]
             text = "".join(c["text"] for c in chunks)
             offset = expected.find(stop[0]) if stop else -1
@@ -1868,6 +1876,8 @@ def test_completion_preserves_only_configured_reasoning_controls(monkeypatch):
             if scores:
                 assert end in full["logprobs"]["top_logprobs"][0]
                 assert end in [t for c in chunks[:-1] for t in c["logprobs"]["tokens"]]
+            else:
+                assert decode.call_count == 1
         assert llm.create_completion(prompt)["choices"][0]["text"] == " Hello world"
 
 
