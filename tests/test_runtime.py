@@ -231,26 +231,41 @@ def test_context_options_validation_and_restore(monkeypatch, tmp_path):
 def test_server_context_options_reach_model(monkeypatch):
     """Check CLI and configuration values before constructing the native model."""
     import argparse
+    import inspect
     pytest.importorskip("pydantic_settings")
     from llama_cpp.server.cli import add_args_from_model, parse_model_from_args
     from llama_cpp.server.model import LlamaProxy
-    from llama_cpp.server.settings import ModelSettings
+    from llama_cpp.server.settings import ConfigFileSettings, ModelSettings
 
     parser = argparse.ArgumentParser()
     add_args_from_model(parser, ModelSettings)
+    shared = ModelSettings.model_fields.keys() & inspect.signature(llama_cpp.Llama).parameters.keys()
     load = Mock()
     monkeypatch.setattr(llama_cpp, "Llama", load)
     monkeypatch.setenv("N_THREADS", "-1")
     monkeypatch.setenv("N_THREADS_BATCH", "-1")
+    monkeypatch.setenv("LOG_FILTERS", '["CUDA Graph", "debug"]')
+    monkeypatch.setenv("MOE_CACHE_CPU_SHARE", "0.5")
     for option, value, expected, layers, numa in (
         ("--act-type", "bf16", 30, "all", "2"), ("--type_act", "0", 0, "auto", "false"),
     ):
         args = parser.parse_args([
             "--model", MODEL, option, value, "--n_gpu_layers", layers, "--numa", numa,
+            "--model_shards", "ple.gguf", "--load_mode", "mmap", "--lazy_mode", "on", "--n_cpu_moe", "12",
+            "--n_keep", "32", "--n_rs_seq", "2", "--logits_all", "false",
+            "--n_outputs_max", "8", "--n_outputs_max_per_seq", "4",
+            "--type_k", "Q8_0", "--type_v", "1", "--kv_offload_dir", "",
+            "--ctx_checkpoints", "4", "--checkpoint_interval", "128", "--checkpoint_on_device", "true",
+            "--verbosity", "warn", "--log_filters_case_sensitive", "false",
             "--kv_overrides", "text=str:a:b=c", "flag=bool:false", "count=int:2", "scale=float:0.5",
         ])
-        LlamaProxy.load_llama_from_model_settings(parse_model_from_args(ModelSettings, args))
+        settings = parse_model_from_args(ModelSettings, args)
+        LlamaProxy.load_llama_from_model_settings(settings)
         params = load.call_args.kwargs
+        assert all(params[k] == getattr(settings, k) for k in shared - {"kv_overrides"})
+        assert (params["load_mode"], params["lazy_mode"]) == (1, 2)
+        assert (params["type_k"], params["type_v"], params["verbosity"]) == (8, 1, 2)
+        assert params["log_filters"] == ["CUDA Graph", "debug"] and params["moe_cache_cpu_share"] == 0.5
         assert params["type_act"] == expected
         assert params["n_gpu_layers"] == (-2 if layers == "all" else -1)
         assert params["numa"] == (2 if numa == "2" else False)
@@ -259,7 +274,25 @@ def test_server_context_options_reach_model(monkeypatch):
     for value in (False, "f16", 1, 30.0):
         with pytest.raises(ValueError, match="type_act"):
             ModelSettings(model=MODEL, type_act=value)
-    for option, invalid in (("numa", 5), ("n_gpu_layers", -3), ("n_threads", -2)):
+    # Repository loads must forward the same context options and explicit empty filters.
+    config = ConfigFileSettings.model_validate_json(json.dumps({"models": [
+        dict(model="*.gguf", hf_model_repo_id="org/model", cpu_moe=True, ctx_checkpoints=0,
+             model_shards=["ple.gguf"], load_mtp=True, spm_infill=True, log_filters=[], verbosity=0)
+    ]})).models[0]
+    LlamaProxy.load_llama_from_model_settings(config)
+    remote = load.from_pretrained.call_args.kwargs
+    assert remote["log_filters"] == [] and remote["verbosity"] == 0
+    assert all(remote[k] == getattr(config, k) for k in shared)
+    for invalid in (dict(type_v="q8_0", flash_attn_type=0), dict(n_rs_seq=3, n_batch=4),
+                    dict(n_seq_max=2, n_outputs_max=1, logits_all=False)):
+        with pytest.raises(ValueError):
+            ModelSettings(model=MODEL, **invalid)
+    for option, invalid in (
+        ("numa", 5), ("n_gpu_layers", -3), ("n_threads", -2), ("lazy_mode", 3),
+        ("n_cpu_moe", -1), ("moe_cache_cpu_share", 1.1), ("checkpoint_interval", 0),
+        ("ctx_checkpoints", -1), ("type_k", "bad"), ("type_v", 999), ("verbosity", "bad"),
+        ("n_outputs_max", 1), ("n_rs_seq", -1),
+    ):
         with pytest.raises(ValueError, match=option):
             ModelSettings(model=MODEL, **{option: invalid})
     for entry in ("missing=type", "flag=bool:typo", "count=int:bad", "=str:no-key"):
