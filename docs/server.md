@@ -64,6 +64,13 @@ For example, start the server with memory mapping plus memory locking:
 python3 -m llama_cpp.server --model <model_path> --load_mode 3
 ```
 
+#### Activation precision
+
+Use `--act-type bf16` or `--type_act 30` to request BF16 activations.
+The per-model JSON setting is `"type_act": "bf16"` and the environment
+variable is `TYPE_ACT`. F32 (`f32` or `0`) is the default and the fallback
+for unsupported contexts. See [activation precision](wiki/core/Llama.md#activation-precision).
+
 ## Repetition history
 
 Starting in 0.4.12, both `/v1/completions` and `/v1/chat/completions` accept

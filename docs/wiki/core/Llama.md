@@ -3,7 +3,7 @@ title: Llama Class
 module_name: llama_cpp.llama
 source_file: llama_cpp/llama.py
 class_name: Llama
-last_updated: 2026-12-25
+last_updated: 2026-12-28
 version_target: "latest"
 ---
 
@@ -222,6 +222,7 @@ For [MTP decoding](../modules/LlamaSpeculative.md#mtp-engine), configure
 | `swa_full` | `Optional[bool]` | `None` | Use a full-size sliding-window-attention cache. `None` keeps llama.cpp's default. |
 | `kv_unified` | `Optional[bool]` | `None` | Use a shared KV buffer for all sequences; otherwise total capacity is partitioned across `n_seq_max` slots. `None` preserves the native default. `LlamaEmbedding` forces `True`. |
 | `type_k` / `type_v` | `Optional[int]` | `None` | [KV cache data types](#kv-cache-data-types) for keys and values. `None` keeps the native default for each. |
+| `type_act` | `Optional[int]` | `None` | [Activation precision](#activation-precision) for intermediate tensors. Defaults to F32. |
 
 #### Native performance timing
 
@@ -260,6 +261,17 @@ return `no_perf=True`. If you build a context and sampler chain directly, set
 Tensor parallelism and a quantized **V** cache require Flash Attention.
 For either setting, llama.cpp enables it under `AUTO` and rejects
 `DISABLED` during context creation.
+
+#### Activation precision
+
+Pass `type_act=GGMLType.GGML_TYPE_BF16` to request BF16 activations or
+`GGMLType.GGML_TYPE_F32` for F32. Import `GGMLType` from `llama_cpp._ggml`.
+This experimental setting leaves weight quantization and KV cache types unchanged.
+
+Draft contexts inherit the request. Each context checks its model and devices
+independently and falls back to F32 if needed, for example with CPU layers,
+LoRA adapters or the MoE expert cache. Check `resolve_act_type` in verbose
+logs to see the result. `context_params.type_act` records the requested type.
 
 #### KV Cache Data Types
 
