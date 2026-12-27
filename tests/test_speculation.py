@@ -1143,6 +1143,7 @@ def test_mtp_initialization_reads_suppression_from_draft_model(monkeypatch, exte
     target_model, sidecar = model([30]), model([31])
     params = llama_cpp_lib.llama_context_default_params()
     params.kv_offload_dir = b"/target/kv"
+    params.type_act = llama_cpp.GGMLType.GGML_TYPE_BF16
     params.n_rs_seq = 2
     params.n_ubatch = 128
     context = SimpleNamespace(n_batch=lambda: 8, get_ctx_other=lambda: ctypes.c_void_p(1) if shared else None,
@@ -1167,6 +1168,7 @@ def test_mtp_initialization_reads_suppression_from_draft_model(monkeypatch, exte
     draft_params = make_context.call_args.kwargs["params"]
     assert params.kv_offload_dir == b"/target/kv"
     assert draft_params.kv_offload_dir == (None if external else params.kv_offload_dir)
+    assert draft_params.type_act == params.type_act == llama_cpp.GGMLType.GGML_TYPE_BF16
     assert draft_params.n_ubatch == 128
     assert draft_params.n_rs_seq == 0
     assert params.n_rs_seq == 2

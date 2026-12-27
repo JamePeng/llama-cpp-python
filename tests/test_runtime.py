@@ -169,15 +169,20 @@ def test_native_context_parameter_layouts():
     assert limit and llama_cpp.LLAMA_MAX_POOL_SPANS == int(limit[1])
 
 
-def test_context_cache_options_validation_and_restore(monkeypatch, tmp_path):
+def test_context_options_validation_and_restore(monkeypatch, tmp_path):
     lib, cls = internals.llama_cpp, llama_cpp.Llama
-    assert lib.llama_context_default_params().kv_offload_dir is None
+    f32, bf16 = llama_cpp.GGMLType.GGML_TYPE_F32, llama_cpp.GGMLType.GGML_TYPE_BF16
+    native = lib.llama_context_default_params()
+    assert native.kv_offload_dir is None and native.type_act == f32
     monkeypatch.setattr(cls, "_Llama__backend_initialized", True)
     defaults = Mock(side_effect=lib.llama_context_params)
     monkeypatch.setattr(lib, "llama_context_default_params", defaults)
     monkeypatch.setattr(lib, "llama_model_default_params", lib.llama_model_params)
     load = Mock(side_effect=RuntimeError("model load boundary"))
     monkeypatch.setattr(internals, "LlamaModel", load)
+    for invalid in (False, 0.0, "30", -1, 1, 2**32 + 30):
+        with pytest.raises(ValueError, match="type_act"):
+            cls(MODEL, type_act=invalid, verbose=False)
     for share in (-0.1, 1.1, float("nan"), float("inf"), float("-inf")):
         with closing(object.__new__(cls)) as model:
             with pytest.raises(ValueError, match="moe_cache_cpu_share"):
@@ -192,21 +197,25 @@ def test_context_cache_options_validation_and_restore(monkeypatch, tmp_path):
     # Use a non-ASCII directory to verify filesystem encoding and restoration from saved state.
     path = tmp_path / "kv-缓存"
     path.mkdir()
-    for platform, share, directory in (("win32", 0.0, ""), ("linux", 0.5, path), ("darwin", 1.0, str(path))):
+    for platform, share, directory, act in (
+        ("win32", 0.0, "", None), ("linux", 0.5, path, bf16), ("darwin", 1.0, str(path), f32),
+    ):
         monkeypatch.setattr(sys, "platform", platform)
         encoded = os.fsencode(directory) if directory else None
         with closing(object.__new__(cls)) as model:
             with pytest.raises(RuntimeError, match="model load boundary"):
                 model.__init__(MODEL, moe_cache_size=1024, moe_cache_cpu_share=share,
-                               kv_offload_dir=directory, verbose=False)
+                               kv_offload_dir=directory, type_act=act, verbose=False)
             assert model.context_params.moe_cache_cpu_share == pytest.approx(share)
             assert model.context_params.kv_offload_dir == encoded
             model.chat_format = model.chat_handler = model.speculative_config = None
             state = model.__getstate__()
         assert state["moe_cache_cpu_share"] == pytest.approx(share)
         assert state["kv_offload_dir"] == (str(directory) if directory else None)
+        assert state["type_act"] == (f32 if act is None else act)
 
         legacy = state.copy()
+        del legacy["type_act"]
         del legacy["moe_cache_cpu_share"]
         del legacy["kv_offload_dir"]
         for settings, expected, kv_dir in ((state, share, encoded), (legacy, 0.0, None)):
@@ -216,6 +225,28 @@ def test_context_cache_options_validation_and_restore(monkeypatch, tmp_path):
                 assert restored.context_params.moe_cache_cpu_share == pytest.approx(expected)
                 assert restored.context_params.moe_cache_size == 1024
                 assert restored.context_params.kv_offload_dir == kv_dir
+                assert restored.context_params.type_act == settings.get("type_act", f32)
+
+
+def test_server_context_options_reach_model(monkeypatch):
+    """Check CLI and configuration values before constructing the native model."""
+    import argparse
+    pytest.importorskip("pydantic_settings")
+    from llama_cpp.server.cli import add_args_from_model, parse_model_from_args
+    from llama_cpp.server.model import LlamaProxy
+    from llama_cpp.server.settings import ModelSettings
+
+    parser = argparse.ArgumentParser()
+    add_args_from_model(parser, ModelSettings)
+    load = Mock()
+    monkeypatch.setattr(llama_cpp, "Llama", load)
+    for option, value, expected in (("--act-type", "bf16", 30), ("--type_act", "0", 0)):
+        args = parser.parse_args(["--model", MODEL, option, value])
+        LlamaProxy.load_llama_from_model_settings(parse_model_from_args(ModelSettings, args))
+        assert load.call_args.kwargs["type_act"] == expected
+    for value in (False, "f16", 1, 30.0):
+        with pytest.raises(ValueError, match="type_act"):
+            ModelSettings(model=MODEL, type_act=value)
 
 
 @pytest.mark.parametrize("failing_query", ["model_desc", "model_size"])
@@ -273,14 +304,22 @@ def test_model_shard_loading_preserves_order_and_ownership(tmp_path, monkeypatch
     free.assert_called_once_with(owned)
 
 
-def test_model_shards_survive_constructor_settings_roundtrip():
+def test_model_shards_and_activation_settings_roundtrip():
     # Repeated main paths deduplicate without needing additional model files.
     with closing(llama_cpp.Llama(MODEL, model_shards=[MODEL, MODEL], vocab_only=True,
-                                 n_ctx=64, n_batch=16, verbose=False)) as llm:
+                                 type_act=llama_cpp.GGMLType.GGML_TYPE_BF16, n_ctx=64, n_batch=16, verbose=False)) as llm:
         state = llm.__getstate__()
+        signature = llm._state_compatibility()
+        assert signature["type_act"] == llama_cpp.GGMLType.GGML_TYPE_BF16
     assert state["model_shards"] == (MODEL, MODEL)
     with closing(llama_cpp.Llama(**state)) as restored:
         assert restored.model_shards == (MODEL, MODEL)
+        assert restored._state_compatibility() == signature
+    del state["type_act"]
+    with closing(llama_cpp.Llama(**state)) as legacy:
+        assert "type_act" not in legacy._state_compatibility()
+        with pytest.raises(ValueError, match="configuration does not match"):
+            legacy.load_state(SimpleNamespace(compatibility=signature))
 
 
 def test_model_load_mode_and_context_queries():
