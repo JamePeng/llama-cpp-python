@@ -4,40 +4,68 @@ import multiprocessing
 
 from typing import Optional, List, Literal, Union
 
-from pydantic import Field, field_validator
+from pydantic import Field, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings
 
 import llama_cpp
+from llama_cpp._logger import _normalize_verbosity, get_log_filters
 from llama_cpp.llama import Llama, _validate_type_act
 
 # Disable warning for model and model_alias settings
 BaseSettings.model_config["protected_namespaces"] = ()
+
+# Look up only known modes. The native string parser aborts on unknown input.
+_MODEL_MODES = {
+    "load_mode": {llama_cpp.llama_load_mode_name(m).decode(): int(m) for m in llama_cpp.llama_load_mode},
+    "lazy_mode": {m.name.rsplit("_", 1)[-1].lower(): int(m) for m in llama_cpp.llama_lazy_mode},
+}
+
+# Match the cache formats accepted by common_parse_kv_cache_type in llama.cpp.
+_KV_TYPES = {
+    name: int(llama_cpp.GGMLType["GGML_TYPE_" + name.upper()])
+    for name in ("f32", "f16", "bf16", "f8_e4m3", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1")
+}
 
 
 class ModelSettings(BaseSettings):
     """Model settings used to load a Llama model."""
 
     model: str = Field(
-        description="The path to the model to use for generating completions."
+        description="Local GGUF path or filename pattern within hf_model_repo_id."
     )
     model_alias: Optional[str] = Field(
         default=None,
         description="The alias of the model to use for generating completions.",
     )
     # Model Params
+    model_shards: Optional[List[str]] = Field(
+        default=None, description="Additional local GGUF paths, such as an external PLE table."
+    )
     n_gpu_layers: int = Field(
         default=0,
         ge=-2,
         description="GPU layers to offload. Use 0 for CPU, auto (-1) or all (-2).",
     )
+    cpu_moe: bool = Field(
+        default=False, description="Keep all MoE expert weights on CPU. Overrides n_cpu_moe."
+    )
+    n_cpu_moe: int = Field(
+        default=0, ge=0, description="Keep MoE expert weights of the first N layers on CPU."
+    )
     split_mode: int = Field(
         default=llama_cpp.llama_split_mode.LLAMA_SPLIT_MODE_LAYER,
-        description="how to split the model across multiple GPUs",
+        description="Multi-GPU split mode (0 none, 1 layer, 2 row, 3 tensor).",
     )
     load_mode: int = Field(
-            default=llama_cpp.llama_load_mode.LLAMA_LOAD_MODE_AUTO,
-            description="how to load the model",
-        )
+        default=llama_cpp.llama_load_mode.LLAMA_LOAD_MODE_AUTO,
+        ge=-1, le=4,
+        description="GGUF loading mode (-1 auto, 0 none, 1 mmap, 2 mlock, 3 mmap+mlock, 4 dio).",
+    )
+    lazy_mode: int = Field(
+        default=llama_cpp.llama_lazy_mode.LLAMA_LAZY_MODE_AUTO,
+        ge=0, le=2,
+        description="Read eligible mmap tensor rows on demand (0 off, 1 auto above 4 GiB, 2 on).",
+    )
     main_gpu: int = Field(
         default=0,
         ge=0,
@@ -48,7 +76,10 @@ class ModelSettings(BaseSettings):
         description="Split layers across multiple GPUs in proportion.",
     )
     vocab_only: bool = Field(
-        default=False, description="Whether to only return the vocabulary."
+        default=False, description="Load only the vocabulary, without inference weights."
+    )
+    load_mtp: bool = Field(
+        default=False, description="Load built-in MTP weights. This alone does not enable speculative decoding."
     )
     check_tensors: bool = Field(
         default=False,
@@ -68,7 +99,7 @@ class ModelSettings(BaseSettings):
     )
     rpc_servers: Optional[str] = Field(
         default=None,
-        description="comma seperated list of rpc servers for offloading",
+        description="Comma-separated RPC endpoints for model offloading.",
     )
     rpc_local_devices: Optional[List[str]] = Field(
         default=None,
@@ -78,7 +109,10 @@ class ModelSettings(BaseSettings):
     seed: int = Field(
         default=llama_cpp.LLAMA_DEFAULT_SEED, description="Random seed. -1 for random."
     )
-    n_ctx: int = Field(default=2048, ge=0, description="The context size.")
+    n_ctx: int = Field(default=2048, ge=0, description="Total context capacity in tokens. Use 0 for the training length.")
+    n_keep: int = Field(
+        default=256, ge=0, description="Leading tokens to retain during context shifts. Zero selects 256."
+    )
     n_batch: int = Field(
         default=512, ge=1, description="The batch size to use per eval."
     )
@@ -86,7 +120,20 @@ class ModelSettings(BaseSettings):
         default=512, ge=1, description="The physical batch size used by llama.cpp"
     )
     n_seq_max: int = Field(
-        default=1, ge=1, description="max number of sequences (i.e. distinct states for recurrent models)"
+        default=1, ge=1, le=llama_cpp.LLAMA_MAX_SEQ,
+        description="Sequence slots. With kv_unified disabled, slots divide the context capacity.",
+    )
+    n_rs_seq: int = Field(
+        default=0, ge=0, le=0xFFFFFFFF,
+        description="Recurrent rollback slots per sequence. When enabled, n_ubatch must exceed n_rs_seq + 1.",
+    )
+    n_outputs_max: int = Field(
+        default=0, ge=0, le=0xFFFFFFFF,
+        description="Output rows per batch. Zero uses the effective batch size.",
+    )
+    n_outputs_max_per_seq: int = Field(
+        default=1, ge=0, le=0xFFFFFFFF,
+        description="Backend sampler output rows per sequence. Zero uses n_outputs_max.",
     )
     n_threads: int = Field(
         default=max(multiprocessing.cpu_count() // 2, 1),
@@ -100,30 +147,32 @@ class ModelSettings(BaseSettings):
     )
     rope_scaling_type: int = Field(
         default=llama_cpp.llama_rope_scaling_type.LLAMA_ROPE_SCALING_TYPE_UNSPECIFIED,
-        description="RoPE scaling type, from `enum llama_rope_scaling_type",
+        description="RoPE scaling strategy from llama_rope_scaling_type.",
     )
     pooling_type: int = Field(
         default=llama_cpp.LLAMA_POOLING_TYPE_UNSPECIFIED,
-        description="whether to pool (sum) embedding results by sequence id",
+        description="Embedding pooling mode (-1 model default, 0 none, 1 mean, 2 CLS, 3 last, 4 rank).",
     )
     attention_type: int = Field(
         default=llama_cpp.llama_attention_type.LLAMA_ATTENTION_TYPE_UNSPECIFIED,
-        description="attention type to use for embeddings",
+        description="Attention mode (-1 model default, 0 causal, 1 non-causal).",
     )
     flash_attn_type: int = Field(
         default=llama_cpp.llama_flash_attn_type.LLAMA_FLASH_ATTN_TYPE_AUTO,
-        description="when to enable Flash Attention",
+        description="Flash Attention mode (-1 auto, 0 disabled, 1 enabled).",
     )
     rope_freq_base: float = Field(default=0.0, description="RoPE base frequency")
     rope_freq_scale: float = Field(
         default=0.0, description="RoPE frequency scaling factor"
     )
-    yarn_ext_factor: float = Field(default=-1.0)
-    yarn_attn_factor: float = Field(default=1.0)
-    yarn_beta_fast: float = Field(default=32.0)
-    yarn_beta_slow: float = Field(default=1.0)
-    yarn_orig_ctx: int = Field(default=0)
-    logits_all: bool = Field(default=True, description="Whether to return logits.")
+    yarn_ext_factor: float = Field(default=-1.0, description="YaRN extrapolation mix. Negative uses the model value.")
+    yarn_attn_factor: float = Field(default=1.0, description="YaRN attention magnitude scale.")
+    yarn_beta_fast: float = Field(default=32.0, description="YaRN low correction dimension.")
+    yarn_beta_slow: float = Field(default=1.0, description="YaRN high correction dimension.")
+    yarn_orig_ctx: int = Field(default=0, description="Original context length for YaRN.")
+    logits_all: bool = Field(
+        default=True, description="Keep logits for every token for logprobs. Memory scales with context and vocabulary size."
+    )
     embeddings: bool = Field(default=False, description="Whether to use embeddings.")
     offload_kqv: bool = Field(
         default=True, description="Whether to offload kqv to the GPU."
@@ -142,7 +191,21 @@ class ModelSettings(BaseSettings):
         default=True, description="Whether to use full-size SWA cache"
     )
     kv_unified: bool = Field(
-        default=True, description="enable single unified KV buffer for the KV cache of all sequences"
+        default=True, description="Share one KV buffer across all sequence slots."
+    )
+    kv_offload_dir: Optional[str] = Field(
+        default=None,
+        description="Temporary file-backed KV directory for supported sparse attention models on Linux or macOS. Empty disables it.",
+    )
+    # Hybrid and recurrent prompt checkpoints
+    ctx_checkpoints: int = Field(
+        default=16, ge=0, description="Maximum hybrid or recurrent prompt checkpoints. Zero disables them."
+    )
+    checkpoint_interval: int = Field(
+        default=4096, ge=1, description="Minimum token interval for periodic prompt checkpoints."
+    )
+    checkpoint_on_device: bool = Field(
+        default=False, description="Store checkpoint tensors on device with one live slot per sequence."
     )
     # Backend Params
     numa: Union[bool, int] = Field(
@@ -154,9 +217,12 @@ class ModelSettings(BaseSettings):
         default=None,
         description="Chat format to use.",
     )
+    spm_infill: bool = Field(
+        default=False, description="Use suffix-prefix-middle token order for infill prompts."
+    )
     clip_model_path: Optional[str] = Field(
         default=None,
-        description="Path to a CLIP model to use for multi-modal chat completion.",
+        description="Projector GGUF for a supported model-specific multimodal chat format.",
     )
     # Cache Params
     cache: bool = Field(
@@ -183,7 +249,7 @@ class ModelSettings(BaseSettings):
     # Loading from HuggingFace Model Hub
     hf_model_repo_id: Optional[str] = Field(
         default=None,
-        description="The model repo id to use for the HuggingFace tokenizer model.",
+        description="Hugging Face repository for the model and any model-specific projector.",
     )
     # Speculative Decoding
     draft_model: Optional[Literal["ngram-map-k"]] = Field(
@@ -201,23 +267,83 @@ class ModelSettings(BaseSettings):
         ge=0,
         description="Device cache size in bytes for host-memory MoE experts; 0 disables it. Experimental.",
     )
+    moe_cache_cpu_share: float = Field(
+        default=0.0, ge=0.0, le=1.0,
+        description="Fraction of MoE cache misses computed on CPU when caching is enabled. Zero uploads all misses.",
+    )
     # KV cache and activation types
     type_k: Optional[int] = Field(
         default=None,
-        description="Type of the key cache quantization.",
+        description="Key cache GGML type ID or name (" + ", ".join(_KV_TYPES) + ").",
     )
     type_v: Optional[int] = Field(
         default=None,
-        description="Type of the value cache quantization.",
+        description="Value cache GGML type ID or name. Quantized values require Flash Attention.",
     )
     type_act: Optional[int] = Field(
         default=None,
         description="Activation type: f32 (0, default) or bf16 (30). Unsupported contexts fall back to f32.",
     )
-    # Misc
+    # Logging
     verbose: bool = Field(
-        default=True, description="Whether to print debug information."
+        default=True, description="Print Python diagnostics and select native debug logging unless verbosity is set."
     )
+    verbosity: Optional[int] = Field(
+        default=None, description="Native log level by name or number (0 output, 1 error, 2 warn, 3 info, 4 trace, 5 debug)."
+    )
+    # Snapshot process-wide filters before the first model changes them.
+    log_filters: List[str] = Field(
+        default_factory=get_log_filters,
+        description="Suppress native log messages containing these substrings. An empty list clears filters.",
+    )
+    log_filters_case_sensitive: bool = Field(
+        default=True, description="Match native log filter substrings case-sensitively."
+    )
+
+    @field_validator("load_mode", "lazy_mode", mode="before")
+    @classmethod
+    def parse_model_mode(cls, value, info: ValidationInfo):
+        """Accept llama.cpp mode names alongside numeric enum values."""
+        if isinstance(value, str):
+            return _MODEL_MODES[info.field_name].get(value.lower(), value)
+        return value
+
+    @field_validator("verbosity", mode="before")
+    @classmethod
+    def parse_verbosity(cls, value):
+        """Resolve native logging aliases consistently across configuration sources."""
+        if isinstance(value, str) and value.lower() in ("true", "false"):
+            value = value.lower() == "true"
+        if value is not None and not isinstance(value, (str, int)):
+            raise ValueError("Expected a log level name, integer or boolean")
+        return None if value is None else _normalize_verbosity(value)
+
+    @field_validator("type_k", "type_v", mode="before")
+    @classmethod
+    def parse_cache_type(cls, value):
+        """Resolve GGML cache formats before passing enum IDs to ctypes."""
+        if value is None:
+            return None
+        if isinstance(value, str):
+            value = int(value) if value.isdecimal() else _KV_TYPES.get(value.lower())
+        if isinstance(value, bool) or not isinstance(value, int) or value not in _KV_TYPES.values():
+            raise ValueError("Expected a supported KV cache type ID or name")
+        return value
+
+    @model_validator(mode="after")
+    def validate_context_options(self):
+        """Catch incompatible context settings before model allocation."""
+        batch = min(self.n_ctx or self.n_batch, self.n_batch)
+        if self.n_rs_seq and min(batch, self.n_ubatch) <= self.n_rs_seq + 1:
+            raise ValueError("Recurrent rollback requires effective n_ubatch > n_rs_seq + 1")
+        # Native output_reserve needs one row per slot, even during single-token decoding.
+        required = max(self.n_seq_max, batch if self.logits_all or self.embeddings else 1)
+        if (self.n_outputs_max or batch) < required:
+            raise ValueError(f"n_outputs_max must allow at least {required} output rows")
+        if self.flash_attn_type == llama_cpp.llama_flash_attn_type.LLAMA_FLASH_ATTN_TYPE_DISABLED:
+            if self.type_v in (_KV_TYPES[k] for k in _KV_TYPES if k.startswith(("q", "iq"))):
+                raise ValueError("Quantized type_v requires Flash Attention (auto or enabled)")
+        return self
 
     @field_validator("type_act", mode="before")
     @classmethod

@@ -62,7 +62,7 @@ def add_args_from_model(parser: argparse.ArgumentParser, model: Type[BaseModel])
         description = field.description
         if not field.is_required() and field.default is not None and description:
             description += f" (default: {field.default})"
-        if name in ("type_act", "n_gpu_layers", "numa"):
+        if name in ("load_mode", "lazy_mode", "type_act", "type_k", "type_v", "n_gpu_layers", "numa", "verbosity"):
             # Let ModelSettings resolve named values and numeric strategies consistently.
             aliases = ["--act-type"] if name == "type_act" else []
             parser.add_argument(f"--{name}", *aliases, dest=name, help=description)

@@ -306,15 +306,20 @@ class LlamaProxy:
         _model = create_fn(
             **kwargs,
             # Model Params
+            model_shards=settings.model_shards,
             n_gpu_layers=settings.n_gpu_layers,
+            cpu_moe=settings.cpu_moe,
+            n_cpu_moe=settings.n_cpu_moe,
             split_mode=settings.split_mode,
             load_mode=settings.load_mode,
+            lazy_mode=settings.lazy_mode,
             main_gpu=settings.main_gpu,
             tensor_split=settings.tensor_split,
             vocab_only=settings.vocab_only,
             check_tensors=settings.check_tensors,
             use_extra_bufts=settings.use_extra_bufts,
             no_host=settings.no_host,
+            load_mtp=settings.load_mtp,
             kv_overrides=(
                 _parse_kv_overrides(settings.kv_overrides)
                 if settings.kv_overrides is not None else None
@@ -324,9 +329,16 @@ class LlamaProxy:
             # Context Params
             seed=settings.seed,
             n_ctx=settings.n_ctx,
+            n_keep=settings.n_keep,
             n_batch=settings.n_batch,
             n_ubatch=settings.n_ubatch,
             n_seq_max=settings.n_seq_max,
+            n_rs_seq=settings.n_rs_seq,
+            n_outputs_max=settings.n_outputs_max,
+            n_outputs_max_per_seq=settings.n_outputs_max_per_seq,
+            moe_cache_size=settings.moe_cache_size,
+            moe_cache_cpu_share=settings.moe_cache_cpu_share,
+            kv_offload_dir=settings.kv_offload_dir,
             n_threads=settings.n_threads,
             n_threads_batch=settings.n_threads_batch,
             rope_scaling_type=settings.rope_scaling_type,
@@ -347,22 +359,29 @@ class LlamaProxy:
             op_offload=settings.op_offload,
             swa_full=settings.swa_full,
             kv_unified=settings.kv_unified,
+            # Hybrid and recurrent prompt checkpoints
+            ctx_checkpoints=settings.ctx_checkpoints,
+            checkpoint_interval=settings.checkpoint_interval,
+            checkpoint_on_device=settings.checkpoint_on_device,
             # Backend Params
             numa=settings.numa,
             # Chat Format Params
             chat_format=settings.chat_format,
             chat_handler=chat_handler,
+            spm_infill=settings.spm_infill,
             # Speculative Decoding
             speculative=speculative,
             # KV cache and activation types
             type_k=settings.type_k,
             type_v=settings.type_v,
             type_act=settings.type_act,
-            moe_cache_size=settings.moe_cache_size,
             # Tokenizer
             tokenizer=tokenizer,
-            # Misc
+            # Logging
             verbose=settings.verbose,
+            verbosity=settings.verbosity,
+            log_filters=settings.log_filters,
+            log_filters_case_sensitive=settings.log_filters_case_sensitive,
         )
         if settings.cache:
             _model.set_cache(_create_prompt_cache(settings))
