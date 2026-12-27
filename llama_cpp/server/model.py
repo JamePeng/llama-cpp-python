@@ -353,9 +353,10 @@ class LlamaProxy:
             chat_handler=chat_handler,
             # Speculative Decoding
             speculative=speculative,
-            # KV Cache Quantization
+            # KV cache and activation types
             type_k=settings.type_k,
             type_v=settings.type_v,
+            type_act=settings.type_act,
             moe_cache_size=settings.moe_cache_size,
             # Tokenizer
             tokenizer=tokenizer,

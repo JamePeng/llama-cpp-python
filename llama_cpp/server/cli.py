@@ -62,6 +62,10 @@ def add_args_from_model(parser: argparse.ArgumentParser, model: Type[BaseModel])
         description = field.description
         if field.default and description and not field.is_required():
             description += f" (default: {field.default})"
+        if name == "type_act":
+            # Match llama.cpp's spelling as well as the Python settings field.
+            parser.add_argument("--type_act", "--act-type", dest=name, help=description)
+            continue
         base_type = (
             _get_base_type(field.annotation) if field.annotation is not None else str
         )

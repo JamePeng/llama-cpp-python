@@ -5,10 +5,11 @@ import multiprocessing
 from typing import Optional, List, Literal, Union, Dict, cast
 from typing_extensions import Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings
 
 import llama_cpp
+from llama_cpp.llama import _validate_type_act
 
 # Disable warning for model and model_alias settings
 BaseSettings.model_config["protected_namespaces"] = ()
@@ -201,7 +202,7 @@ class ModelSettings(BaseSettings):
         ge=0,
         description="Device cache size in bytes for host-memory MoE experts; 0 disables it. Experimental.",
     )
-    # KV Cache Quantization
+    # KV cache and activation types
     type_k: Optional[int] = Field(
         default=None,
         description="Type of the key cache quantization.",
@@ -210,10 +211,23 @@ class ModelSettings(BaseSettings):
         default=None,
         description="Type of the value cache quantization.",
     )
+    type_act: Optional[int] = Field(
+        default=None,
+        description="Activation type: f32 (0, default) or bf16 (30). Unsupported contexts fall back to f32.",
+    )
     # Misc
     verbose: bool = Field(
         default=True, description="Whether to print debug information."
     )
+
+    @field_validator("type_act", mode="before")
+    @classmethod
+    def validate_type_act(cls, value) -> Optional[int]:
+        """Accept native CLI names and numeric GGML types before Pydantic coercion."""
+        if isinstance(value, str):
+            names = {"f32": llama_cpp.GGMLType.GGML_TYPE_F32, "bf16": llama_cpp.GGMLType.GGML_TYPE_BF16}
+            value = int(value) if value.isdecimal() else names.get(value.lower(), value)
+        return _validate_type_act(value)
 
     @model_validator(
         mode="before"
