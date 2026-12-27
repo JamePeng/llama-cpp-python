@@ -307,6 +307,44 @@ even when two clips share a URL. If the override builds fresh descriptors and
 both filters and renames clips, include `"_mtmd_source": (message_index, part_index)`
 using zero-based indices into the messages received by the hook.
 
+### Reasoning template options
+
+Choose one of the following setups for a matching `model_path` and
+`mmproj_path`. Both examples set Inkling 2 Mini's `reasoning_effort` to
+`"high"` for every request using that handler. Use `"none"` for the
+[direct-answer example](../examples/vision/vision-inkling2.md#generate-an-answer).
+
+**Automatic handler.** Nest the template arguments inside `chat_handler_kwargs`.
+
+```python
+from llama_cpp import Llama
+
+llm = Llama(
+    model_path=model_path,
+    mmproj_path=mmproj_path,
+    chat_handler_kwargs={"extra_template_arguments": {"reasoning_effort": "high"}},
+)
+```
+
+**Explicit handler.** Pass the template arguments and projector to the handler.
+
+```python
+from llama_cpp import Llama
+from llama_cpp.llama_multimodal import GenericMTMDChatHandler
+
+handler = GenericMTMDChatHandler(
+    chat_format=None,
+    mmproj_path=mmproj_path,
+    extra_template_arguments={"reasoning_effort": "high"},
+)
+llm = Llama(model_path=model_path, chat_handler=handler)
+```
+
+Use `llm.create_chat_completion(messages=messages, ...)` for each request
+and close `llm` when finished. The template controls how the prompt asks
+for reasoning. Set [token budgets and markers](../core/Llama.md#reasoning-settings-for-other-models)
+on the request.
+
 ### Adapting an unrecognized placeholder
 
 For a template that emits one independent tag per image, extend the list in a

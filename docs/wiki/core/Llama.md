@@ -444,12 +444,11 @@ With the default tokenizer, two independent options control special tokens.
   whose markers should become token IDs. The native wrapper returned by
   `llm.tokenizer()` defaults to `special=True` in `tokenize()` and `encode()`.
 
-In streaming and non-streaming completions, the built-in decoder preserves
-generated `reasoning_start` and `reasoning_end` markers that each match a single
-non-EOG control token. Other control tokens stay hidden. For example, Qwen4
-templates can supply `<think>` in the prompt, so only `</think>` appears in
-the reply. Use `stop=["</think>"]` to stop before that marker. Direct calls
-to `llm.detokenize()` still default to `special=False`.
+Since **0.4.13** ([#201](https://github.com/JamePeng/llama-cpp-python/issues/201)),
+streaming and non-streaming completions preserve configured reasoning tags
+when each is a single control token that does not end generation. Other
+control tokens stay hidden. Direct `llm.detokenize()` calls still default
+to `special=False`. See [reasoning tags and token budgets](#reasoning-tags-and-token-budgets).
 
 If you supplied `tokenizer=` to the constructor, `llm.tokenize()` and
 `llm.detokenize()` delegate to it. A custom tokenizer may use `prev_tokens`
@@ -567,6 +566,113 @@ response = model.create_chat_completion(
     max_tokens=2048
 )
 print(response["choices"][0]["message"]["content"])
+```
+
+#### Reasoning tags and token budgets
+
+`max_tokens` covers the entire reply. `reasoning_budget` limits the first
+reasoning block. Its default, `-1`, leaves that block unrestricted.
+
+| Reasoning block at the end of the prompt | Python setting |
+| --- | --- |
+| Open block, e.g. `<think>\n` | `reasoning_start_in_prompt=True` |
+| No block yet. The model generates the opener. | `reasoning_start_in_prompt=False` (default) |
+| Closed block, e.g. `<think></think>` | Leave `reasoning_budget=-1` |
+
+With `False`, Python looks for the opener in the first 32 generated tokens
+by default (`reasoning_start_max_tokens`).
+
+> [!NOTE]
+> These examples use the listed GGUFs and [official llama.cpp templates](https://github.com/ggml-org/llama.cpp/tree/9835ebd03ce75497e8c6ab04397d1ef4a5c47ebe/models/templates).
+> If a custom template moves, splits or combines tags, [check the rendered prompt and token IDs](#checking-a-different-chat-template).
+
+#### Qwen3.5 and Qwen4 reasoning tags
+
+Both templates supply `<think>` when thinking is enabled, so the reply may
+contain only `</think>`. Keep `reasoning_end="</think>"`. Using that tag as
+a `stop` sequence cuts off the final answer.
+
+| Setting or behavior | Qwen3.5-0.8B Q4_K_M | Qwen4-35B-A3B Q8_0 |
+| --- | --- | --- |
+| Prefix with `enable_thinking=True` | `<think>\n` | `<think>` |
+| Prefix with `enable_thinking=False` | `<think>\n\n</think>\n\n` | `<think></think>` |
+| Tag type and default `detokenize()` output | `USER_DEFINED` (visible) | `CONTROL` (hidden) |
+| Forced close in llama.cpp | `\n</think>` | `</think>` |
+| Python `reasoning_budget_message` to match that close | `"\n"` | Leave unset |
+
+<details>
+<summary>Why Qwen3.5 can generate two closing tags</summary>
+
+With `reasoning_budget=64`, llama.cpp counts the prefilled newline, leaving
+63 tokens. Python counts 64 generated tokens. Qwen4 has no trailing newline,
+so both start with 64.
+
+In one greedy Qwen3.5-0.8B run, Python forced `</think>` at token 65 and
+the model generated it again at token 272. Adding `reasoning_budget_message="\n"`
+reduced duplicate closings from 3 of 8 arithmetic prompts to 0 of 8.
+A short budget can still lead to incorrect answers.
+
+</details>
+
+#### Reasoning settings for other models
+
+For a new reply with thinking enabled, keep `reasoning_start="<think>"`
+and `reasoning_end="</think>"` unless the table lists a different pair.
+See also [llama.cpp's chat parsers](https://github.com/ggml-org/llama.cpp/tree/9835ebd03ce75497e8c6ab04397d1ef4a5c47ebe/common/parsers).
+
+| Model or template | `reasoning_start_in_prompt` | Tags or template behavior |
+| --- | --- | --- |
+| Qwen3.8-27B, Nanbeige4.3-3B | `True` | Same prompt suffixes as Qwen3.5 |
+| Qwen3-4B-Thinking-2507 | `True` | Prefills `<think>\n` even with `enable_thinking=False` |
+| DeepSeek-R1-Distill-Qwen-32B | `True` | Prefills `<think>\n` |
+| GLM-4.7-Flash, DeepSeek-V3.2, DeepSeek-V4 | `True` | Prefills `<think>` |
+| Qwen3-0.6B, GLM-4.6, Kimi-K2-Thinking | `False` | Model generates the opener |
+| Gemma 4 E4B IT | `False` | `<\|channel>thought` / `<channel\|>` |
+| Inkling 2 Mini | `False` | `<\|content_thinking\|>` / `<\|end_message\|>` |
+| Ministral-3-14B-Reasoning-2512 | `False` | `[THINK]` / `[/THINK]` |
+| MiniMax-M3 (enabled / adaptive) | `True` / `False` | `<mm:think>` / `</mm:think>` |
+| GPT-OSS | `False` | `<\|channel\|>analysis<\|message\|>` / `<\|end\|>` |
+| Kimi-K3 | `True` | `<\|open\|>think<\|sep\|>` / `<\|close\|>think<\|sep\|>` |
+
+**Gemma 4 E4B** can skip the thought channel. The system token `<|think|>`
+requests thinking but leaves the assistant block unopened.
+
+<details>
+<summary>Inkling 2 Mini example and shared closing tag</summary>
+
+Inkling uses `<|end_message|>` for both reasoning and the answer. Two
+closing tags can be normal. Avoid using this marker as a global `stop`.
+
+```python
+response = llm.create_chat_completion(
+    messages=messages,
+    reasoning_start="<|content_thinking|>",
+    reasoning_end="<|end_message|>",
+    reasoning_start_in_prompt=False,
+    reasoning_budget=64,
+    max_tokens=256,
+)
+```
+
+See also [Inkling 2 image chat](../examples/vision/vision-inkling2.md#generate-an-answer).
+
+</details>
+
+#### Checking a different chat template
+
+1. Inspect the assistant prefix. If a tag spans the prompt and reply, set
+   `reasoning_start` to the generated part, including any leading spaces.
+2. Match `reasoning_end` to the closing sequence. The sampler can match
+   multiple tokens, but the decoder only restores single control tokens.
+3. Check the IDs with the target GGUF (`vocab_only=True` is sufficient).
+   For example, `ggml-vocab-qwen35.gguf` splits each tag into three tokens.
+   The tested Qwen3.5 and Qwen4 models use `248068` for `<think>` and
+   `248069` for `</think>`.
+
+```python
+for tag in (b"<think>", b"</think>"):
+    ids = llm.tokenize(tag, add_bos=False, special=True)
+    print(ids, llm.detokenize(ids), llm.detokenize(ids, special=True))
 ```
 
 ### Structured JSON Output
