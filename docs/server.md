@@ -1,25 +1,26 @@
 # OpenAI Compatible Server
 
-`llama-cpp-python` offers an OpenAI API compatible web server.
-
-This web server can be used to serve local models and easily connect them to existing clients.
+Starting with **0.4.13**, the [Python server](../README.md#openai-compatible-web-server)
+resumes active maintenance alongside the `Llama` API. See the
+[Wiki guide](wiki/features/multi-model.md) for a working client, model switching
+and per-model settings.
 
 ## Setup
 
 ### Installation
 
-The server can be installed by running the following command:
+From the repository root, install this checkout with the server dependencies.
 
 ```bash
-pip install llama-cpp-python[server]
+python -m pip install -e ".[server]"
 ```
 
 ### Running the server
 
-The server can then be started by running the following command:
+Start the server with a local GGUF.
 
 ```bash
-python3 -m llama_cpp.server --model <model_path>
+python -m llama_cpp.server --model /path/to/model/chat.gguf --model_alias chat
 ```
 
 ### Server options
@@ -30,18 +31,19 @@ For a full list of options, run:
 python3 -m llama_cpp.server --help
 ```
 
-NOTE: All server options are also available as environment variables. For example, `--model` can be set by setting the `MODEL` environment variable.
-
-Check out the server config reference below settings for more information on the available options.
-CLI arguments and environment variables are available for all of the fields defined in [`ServerSettings`](#llama_cpp.server.settings.ServerSettings) and [`ModelSettings`](#llama_cpp.server.settings.ModelSettings) 
-
-Additionally the server supports configuration check out the [configuration section](#configuration-and-multi-model-support) for more information and examples.
+Use CLI flags or uppercase environment variables such as `MODEL` for a
+single model. See [per-model settings](wiki/features/multi-model.md#per-model-settings)
+for server defaults, cache types, MoE placement, checkpoints and log filters.
+For multiple models, use a [configuration file](#configuration-and-multi-model-support).
 
 #### Model loading mode
 
 Use `load_mode` to select how the server loads model data. The corresponding
 CLI option is `--load_mode`, the environment variable is `LOAD_MODE`, and a
 multi-model JSON configuration can set `"load_mode"` for each model.
+Use the numeric ID or the corresponding name (`auto`, `none`, `mmap`,
+`mlock`, `mmap+mlock` or `dio`). For eligible memory-mapped tensors,
+`lazy_mode` controls on-demand reads.
 `use_mmap`, `use_direct_io`, and `use_mlock` are no longer server settings.
 
 > **Upgrading to 0.4.12** — Remove `--mul_mat_q` and `--last_n_tokens_size`
@@ -58,10 +60,10 @@ multi-model JSON configuration can set `"load_mode"` for each model.
 | `3` | `LLAMA_LOAD_MODE_MMAP_MLOCK` | Memory-map the model and keep its mapped pages in RAM. |
 | `4` | `LLAMA_LOAD_MODE_DIRECT_IO` | Use direct I/O when it is available. |
 
-For example, start the server with memory mapping plus memory locking:
+For example, enable memory mapping and automatic lazy reads.
 
 ```bash
-python3 -m llama_cpp.server --model <model_path> --load_mode 3
+python -m llama_cpp.server --model /path/to/model/chat.gguf --load_mode mmap --lazy_mode auto
 ```
 
 #### Activation precision
@@ -79,6 +81,9 @@ count toward repetition, frequency, and presence penalties. The default is
 `64`. Use `0` to disable these penalties or `-1` to use the full per-sequence
 context. Values below `-1` return HTTP 422. Set the penalty strength separately
 with `repeat_penalty`, `frequency_penalty`, or `presence_penalty`.
+
+See [request options and upgrades](wiki/features/multi-model.md#request-options-and-upgrades)
+for null penalties, `logit_bias`, single-output requests and removal of `best_of`.
 
 ## Guides
 
@@ -177,17 +182,16 @@ print(response)
 
 ## Configuration and Multi-Model Support
 
-The server supports configuration via a JSON config file that can be passed using the `--config_file` parameter or the `CONFIG_FILE` environment variable.
+Pass a JSON or YAML file with `--config_file` or set `CONFIG_FILE`.
 
 ```bash
-python3 -m llama_cpp.server --config_file <config_file>
+python -m llama_cpp.server --config_file models.json
 ```
 
-Config files support all of the server and model options supported by the cli and environment variables however instead of only a single model the config file can specify multiple models.
-
-The server supports routing requests to multiple models based on the `model` parameter in the request which matches against the `model_alias` in the config file.
-
-At the moment only a single model is loaded into memory at, the server will automatically load and unload models as needed.
+The server loads the first entry in `models` at startup. Use its `model_alias`
+or another configured alias in the request's `model` field. Switching aliases
+unloads the current model. See the [two-model example](wiki/features/multi-model.md#switch-models-by-alias)
+for a configuration with a separate PLE table and an MoE expert cache.
 
 ```json
 {
@@ -247,7 +251,8 @@ At the moment only a single model is loaded into memory at, the server will auto
 }
 ```
 
-The config file format is defined by the [`ConfigFileSettings`](#llama_cpp.server.settings.ConfigFileSettings) class.
+The [settings reference](#server-options-reference) covers the file format
+and options for each model.
 
 ## Server Options Reference
 

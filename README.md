@@ -52,6 +52,8 @@ This package provides:
         - [2. Reranking (Cross-Encoder Scoring)](https://github.com/JamePeng/llama-cpp-python#2-reranking-cross-encoder-scoring)
         - [3. Normalization](https://github.com/JamePeng/llama-cpp-python#3-normalization)
         - [4. Multimodal Embeddings](https://github.com/JamePeng/llama-cpp-python#4-multimodal-embeddings)
+- [OpenAI Compatible Web Server](#openai-compatible-web-server)
+    - [Server settings and model switching](docs/wiki/features/multi-model.md)
 - [FAQ](https://github.com/JamePeng/llama-cpp-python#faq)
 
 The project's maintained documentation is available in [docs/wiki](docs/wiki/index.md)
@@ -2767,38 +2769,35 @@ vectors = llm.embed(["query", "document"], normalize=2)
 
 See here: https://github.com/JamePeng/llama-cpp-python/tree/main/docker#cuda_simple
 
-## OpenAI Compatible Web Server (Deprecated)
+## OpenAI Compatible Web Server
 
-`llama-cpp-python` offers a web server which aims to act as a drop-in replacement for the OpenAI API.
-This allows you to use llama.cpp compatible models with any OpenAI compatible client (language libraries, services, etc).
+Starting with **0.4.13**, we are actively maintaining `llama_cpp.server`
+again and bringing its settings in line with the current `Llama` API.
+You can cache frequently used MoE experts on the GPU to reduce transfers
+and reuse prompt checkpoints to shorten follow-up requests. Streaming and
+non-streaming endpoints now handle token biases and penalties consistently.
 
-To install the server package and get started:
+Install the server and start a local chat model with a built-in template.
 
 ```bash
-pip install 'llama-cpp-python[server] @ git+https://github.com/JamePeng/llama-cpp-python.git'
-python3 -m llama_cpp.server --model models/7B/llama-model.gguf
+python -m pip install 'llama-cpp-python[server] @ git+https://github.com/JamePeng/llama-cpp-python.git'
+python -m llama_cpp.server --model /path/to/model/chat.gguf --model_alias chat
 ```
 
 For a source build with the CUDA backend on a POSIX shell:
 
 ```bash
-CMAKE_ARGS="-DGGML_CUDA=on" pip install 'llama-cpp-python[server] @ git+https://github.com/JamePeng/llama-cpp-python.git'
-python3 -m llama_cpp.server --model models/7B/llama-model.gguf --n_gpu_layers 35
+CMAKE_ARGS="-DGGML_CUDA=on" python -m pip install 'llama-cpp-python[server] @ git+https://github.com/JamePeng/llama-cpp-python.git'
+python -m llama_cpp.server --model /path/to/model/chat.gguf --model_alias chat --n_gpu_layers all --logits_all false
 ```
 
-Navigate to [http://localhost:8000/docs](http://localhost:8000/docs) to see the OpenAPI documentation.
+Point your client at `http://localhost:8000/v1` and set `model="chat"`.
+Try the [Python client example](docs/wiki/features/multi-model.md#start-a-server)
+or inspect the [interactive API docs](http://localhost:8000/docs).
 
-To bind to `0.0.0.0` to enable remote connections, use `python3 -m llama_cpp.server --host 0.0.0.0`.
-Similarly, to change the port (default is 8000), use `--port`.
-
-You probably also want to set the prompt format. For chatml, use
-
-```bash
-python3 -m llama_cpp.server --model models/7B/llama-model.gguf --chat_format chatml
-```
-
-That will format the prompt according to how model expects it. You can find the prompt format in the model card.
-For possible options, see [llama_cpp/llama_chat_format.py](llama_cpp/llama_chat_format.py) and look for lines starting with "@register_chat_format".
+Use `--host` and `--port` to change the listening address and port.
+If the model needs an explicit template, select a matching
+[chat format](llama_cpp/llama_chat_format.py), for example `--chat_format chatml`.
 
 If you have `huggingface-hub` installed, you can also use the `--hf_model_repo_id` flag to load a model from the Hugging Face Hub.
 
@@ -2808,18 +2807,32 @@ python3 -m llama_cpp.server --hf_model_repo_id Qwen/Qwen2-0.5B-Instruct-GGUF --m
 
 ### Web Server Features
 
+| Goal | Server settings |
+| --- | --- |
+| Load large models | Add local GGUF shards with `--model_shards`. Use `--load_mode mmap --lazy_mode auto` for on-demand reads of eligible tensors. |
+| Balance CPU and GPU work | Place expert weights with `--n_cpu_moe` and tune `--moe_cache_size` and `--moe_cache_cpu_share`. |
+| Reduce memory use | Choose KV types with `--type_k` and `--type_v`. Use `--logits_all false` if you do not need log probabilities. |
+| Reuse long prompts | Tune `--ctx_checkpoints` and `--checkpoint_interval` for hybrid models. Use `--checkpoint_on_device true` to keep checkpoint tensors on the device. |
+
+See the [per-model settings](docs/wiki/features/multi-model.md#per-model-settings)
+for defaults, hardware requirements, activation precision and log filtering.
+Performance depends on the model, hardware and how much input requests share.
+
 Both `/v1/completions` and `/v1/chat/completions` accept
 [`penalty_last_n`](docs/server.md#repetition-history) in the request body.
 The default window is 64 tokens. Use `0` to disable repetition, frequency,
 and presence penalties or `-1` for the full per-sequence context.
 
-The following guides describe the upstream server. This fork's deprecated
-server supports a subset of the Python API.
+**Upgrading to 0.4.13** — Both endpoints now apply `logit_bias` by token ID
+or text and accept null penalty values. Send one prompt and request one
+completion at a time. Remove `best_of` from text completion requests.
+See [request validation](docs/wiki/features/multi-model.md#request-options-and-upgrades)
+for details.
 
-- [Local Copilot replacement](https://llama-cpp-python.readthedocs.io/en/latest/server/#code-completion)
-- [Function Calling support](https://llama-cpp-python.readthedocs.io/en/latest/server/#function-calling)
-- [Vision API support](https://llama-cpp-python.readthedocs.io/en/latest/server/#multimodal-models)
-- [Multiple Models](https://llama-cpp-python.readthedocs.io/en/latest/server/#configuration-and-multi-model-support)
+[Code completion](docs/server.md#code-completion) ·
+[Function calling](docs/server.md#function-calling) ·
+[Image input](docs/server.md#multimodal-models) ·
+[Multiple models](docs/wiki/features/multi-model.md#switch-models-by-alias)
 
 ## Documentation
 
@@ -2936,7 +2949,7 @@ Libraries from other authors are often smaller because they may only compile for
 
 ### Quick tips for develop/user (continuously updated):
 
-* 1. I've determined that `llama_cpp.server` is currently in a semi-deprecated state (meaning it won't be maintained unless absolutely necessary, and I might even consider deleting or separating it to reduce the library size). I highly recommend using the `llama-server` program maintained by the upstream `llama.cpp` project, which offers a lower-level implementation, more frequent maintenance and optimization, and more reliable API calls.
+* 1. For the [Python server](#openai-compatible-web-server), run `python -m llama_cpp.server --help` to check the settings available in your build. The upstream `llama-server` executable has its own command-line options.
 
 * 2. Regarding AMD and Intel graphics cards, AMD can use ROCm as the primary backend, while Intel's Sycl will encounter some compilation difficulties. I consistently recommend using the Vulkan backend for these two types of graphics cards for greater efficiency and stability, because the upstream `llama.cpp` Vulkan backend is actively maintained by many developers, generally allowing you to enjoy new feature optimizations and bug fixes earlier and faster.
 
