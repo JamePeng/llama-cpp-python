@@ -19,7 +19,6 @@ from llama_cpp.llama_chat_format import (
     chat_formatter_to_chat_completion_handler,
 )
 from llama_cpp.llama_speculative import SpecConfig, SpeculativeType
-from llama_cpp.llama_tokenizer import LlamaTokenizer
 from llama_cpp.llama_types import ChatCompletionRequestMessage
 
 CONTEXT_SIZE = 20480
@@ -125,27 +124,6 @@ def prepare_m4s(files):
         return target.read_bytes()
 
 
-class ChatTokenizer(LlamaTokenizer):
-    """Keep Qwen4's reasoning boundary visible in the completion stream."""
-
-    def __init__(self, model):
-        super().__init__(model)
-        (self.end_id,) = self.tokenize(THINK_END.encode(), add_bos=False, special=True)
-
-    def detokenize(self, tokens, prev_tokens=None, special=False):
-        if special or self.end_id not in tokens:
-            return super().detokenize(tokens, prev_tokens, special)
-        result = bytearray()
-        start = 0
-        for i, token in enumerate(tokens):
-            if token == self.end_id:
-                result.extend(super().detokenize(tokens[start:i]))
-                result.extend(THINK_END.encode())
-                start = i + 1
-        result.extend(super().detokenize(tokens[start:]))
-        return bytes(result)
-
-
 @st.cache_resource
 def load_model(directory: Path, mode: str):
     def gguf(name: str) -> str:
@@ -187,7 +165,6 @@ def load_model(directory: Path, mode: str):
         n_threads_batch=8,
         verbose=False,
     )
-    model.tokenizer_ = ChatTokenizer(model)
     text_handlers = {}
     if not vision:
         # The text chat handler formats messages separately from the vision handler.
