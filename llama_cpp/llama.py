@@ -69,6 +69,7 @@ from ._internals import (
     CustomSampler,
 )
 from ._ggml import (
+    GGMLType,
     ggml_backend_cpu_buffer_type,
     ggml_backend_load_all_from_path,
     ggml_backend_reg_count
@@ -325,6 +326,19 @@ def _llama_native_abort_callback(data: ctypes.c_void_p) -> bool:
     return bool(ctypes.cast(data, ctypes.POINTER(ctypes.c_bool)).contents.value)
 
 
+def _validate_type_act(value: Optional[int]) -> Optional[int]:
+    """Validate the requested activation type before loading a model."""
+    if value is None:
+        return None
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, np.integer))
+        or value not in (GGMLType.GGML_TYPE_F32, GGMLType.GGML_TYPE_BF16)
+    ):
+        raise ValueError("type_act must be GGML_TYPE_F32 (0) or GGML_TYPE_BF16 (30)")
+    return int(value)
+
+
 class Llama:
     """High-level Python wrapper for a llama.cpp model."""
 
@@ -407,9 +421,10 @@ class Llama:
         speculative: Optional[Union[SpecConfig, LlamaSpecEngine]] = None,
         # Tokenizer Override
         tokenizer: Optional[BaseLlamaTokenizer] = None,
-        # KV cache quantization
+        # KV cache and activation types
         type_k: Optional[int] = None,
         type_v: Optional[int] = None,
+        type_act: Optional[int] = None,
         # Misc
         spm_infill: bool = False,
         # Log
@@ -533,6 +548,9 @@ class Llama:
                 None or an empty string disables offloading. Experimental.
             type_k: KV cache data type for K (default: f16)
             type_v: KV cache data type for V (default: f16)
+            type_act: Requested activation type (GGML_TYPE_F32 by default).
+                GGML_TYPE_BF16 is experimental. Each context falls back to F32
+                when its model, devices or graph do not support BF16.
             spm_infill: Use Suffix/Prefix/Middle pattern for infill (instead of Prefix/Suffix/Middle) as some models prefer this.
             verbose: Backward-compatible boolean switch for native llama.cpp / ggml runtime logs.
                 False keeps only error-level native logs; True enables debug-level native logs.
@@ -582,6 +600,7 @@ class Llama:
             raise TypeError(
                 "Llama(mul_mat_q=...) is unsupported. The backend selects matrix multiplication kernels."
             )
+        type_act = _validate_type_act(type_act)
         if moe_cache_size < 0:
             raise ValueError("moe_cache_size must be nonnegative")
         if not 0.0 <= moe_cache_cpu_share <= 1.0:
@@ -955,11 +974,13 @@ class Llama:
         if kv_unified is not None:
             self.context_params.kv_unified = kv_unified
 
-        #  KV cache quantization
+        # KV cache and activation types
         if type_k is not None:
             self.context_params.type_k = type_k
         if type_v is not None:
             self.context_params.type_v = type_v
+        if type_act is not None:
+            self.context_params.type_act = type_act
 
         self.cache: Optional[BaseLlamaCache] = None
 
@@ -4730,9 +4751,10 @@ prompt: The prompt to generate text from.
             chat_handler=self.chat_handler,
             # Speculative Decoding
             speculative=self.speculative_config,
-            # KV cache quantization
+            # KV cache and activation types
             type_k=self.context_params.type_k,
             type_v=self.context_params.type_v,
+            type_act=self.context_params.type_act,
             # Misc
             spm_infill=self.spm_infill,
             verbose=self.verbose,
@@ -4767,7 +4789,7 @@ prompt: The prompt to generate text from.
     def _state_compatibility(self) -> Dict[str, Any]:
         """Conservative same-model/context check, not a model content hash."""
         model_stat = os.stat(self.model_path)
-        return {
+        config = {
             "model_path": os.path.normcase(os.path.abspath(self.model_path)),
             "model_size": model_stat.st_size,
             "model_mtime_ns": model_stat.st_mtime_ns,
@@ -4779,6 +4801,10 @@ prompt: The prompt to generate text from.
                 "rope_freq_base", "rope_freq_scale", "attention_type",
             )},
         }
+        # Older snapshots implicitly used F32. Keep their compatibility keys unchanged.
+        if self.context_params.type_act != GGMLType.GGML_TYPE_F32:
+            config["type_act"] = self.context_params.type_act
+        return config
 
     def save_state(self) -> LlamaState:
         """Own a memory snapshot and last output; sampler/draft state is not saved."""

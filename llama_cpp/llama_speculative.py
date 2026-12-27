@@ -1074,7 +1074,8 @@ class _LlamaModelDraftEngine(LlamaSpecEngine):
         contexts configure hidden-state extraction themselves and must not
         inherit a target embedding request or its pooling behavior. MoE caching
         is reserved for the target context. Only an internal MTP head inherits
-        the target's file-backed K/V directory.
+        the target's file-backed K/V directory. All drafts inherit the requested
+        activation type and resolve BF16 support independently.
         """
         params = type(context_params).from_buffer_copy(context_params)
         params.embeddings = False
