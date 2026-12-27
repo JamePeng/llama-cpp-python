@@ -1010,6 +1010,7 @@ llama_sampler_seq_config_p = ctypes.POINTER(llama_sampler_seq_config)
 
 #     enum ggml_type type_k; // data type for K cache [EXPERIMENTAL]
 #     enum ggml_type type_v; // data type for V cache [EXPERIMENTAL]
+#     enum ggml_type type_act; // data type for activations: GGML_TYPE_F32, or GGML_TYPE_BF16 where the model and the devices support it (else F32) [EXPERIMENTAL]
 
 #     size_t moe_cache_size; // device cache bytes for host-memory MoE experts, 0 = disabled [EXPERIMENTAL]
 #     float moe_cache_cpu_share; // share of cache misses computed on CPU instead of uploaded [EXPERIMENTAL]
@@ -1078,6 +1079,7 @@ class llama_context_params(ctypes.Structure):
 
         type_k (int): data type for K cache
         type_v (int): data type for V cache
+        type_act (int): requested activation type (F32 or BF16 with native F32 fallback).
 
         moe_cache_size (int): Device cache bytes for host-memory MoE experts, split among devices like layers; 0 disables it. Experimental.
         moe_cache_cpu_share (float): Share of MoE cache misses computed on CPU, from 0 to 1; 0 uploads all misses. Experimental.
@@ -1126,6 +1128,7 @@ class llama_context_params(ctypes.Structure):
         cb_eval_user_data: ctypes.c_void_p
         type_k: int
         type_v: int
+        type_act: int
         moe_cache_size: int
         moe_cache_cpu_share: float
         kv_offload_dir: Optional[bytes]
@@ -1167,6 +1170,7 @@ class llama_context_params(ctypes.Structure):
         ("cb_eval_user_data", ctypes.c_void_p),
         ("type_k", ctypes.c_int),
         ("type_v", ctypes.c_int),
+        ("type_act", ctypes.c_int),
         ("moe_cache_size", ctypes.c_size_t),
         ("moe_cache_cpu_share", ctypes.c_float),
         ("kv_offload_dir", ctypes.c_char_p),
