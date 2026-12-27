@@ -171,7 +171,7 @@ def prepare_request_resources(
         kwargs["logit_bias"] = (
             _logit_bias_tokens_to_input_ids(llama, body.logit_bias)
             if body.logit_bias_type == "tokens"
-            else body.logit_bias
+            else {int(token): score for token, score in body.logit_bias.items()}
         )
 
     if body.grammar is not None:
@@ -225,12 +225,12 @@ async def get_event_publisher(
 def _logit_bias_tokens_to_input_ids(
     llama: llama_cpp.Llama,
     logit_bias: Dict[str, float],
-) -> Dict[str, float]:
-    to_bias: Dict[str, float] = {}
+) -> Dict[int, float]:
+    """Apply each text bias to all token IDs produced by the active tokenizer."""
+    to_bias: Dict[int, float] = {}
     for token, score in logit_bias.items():
-        token = token.encode("utf-8")
-        for input_id in llama.tokenize(token, add_bos=False, special=True):
-            to_bias[str(input_id)] = score
+        for input_id in llama.tokenize(token.encode("utf-8"), add_bos=False, special=True):
+            to_bias[input_id] = score
     return to_bias
 
 
@@ -304,10 +304,6 @@ async def create_completion(
     request: Request,
     body: CreateCompletionRequest,
 ) -> llama_cpp.Completion:
-    if isinstance(body.prompt, list):
-        assert len(body.prompt) <= 1
-        body.prompt = body.prompt[0] if len(body.prompt) > 0 else ""
-
     body_model = (
         body.model
         if request.url.path != "/v1/engines/copilot-codex/completions"
@@ -316,7 +312,6 @@ async def create_completion(
 
     exclude = {
         "n",
-        "best_of",
         "logit_bias_type",
         "user",
         "min_tokens",

@@ -627,6 +627,12 @@ def test_server_penalty_window_and_chat_response():
     message = {"role": "assistant", "content": "ok"}
     assert pydantic.TypeAdapter(ChatCompletionResponseMessage).validate_python(message) == message
 
+    assert CreateCompletionRequest(prompt=[]).prompt == ""
+    assert CreateCompletionRequest(prompt=["Hi"]).prompt == "Hi"
+    for invalid in (dict(prompt=["a", "b"]), dict(best_of=2)):
+        with pytest.raises(ValueError):
+            CreateCompletionRequest(**invalid)
+
     for request, args in ((CreateCompletionRequest, dict(prompt="Hi")),
                           (CreateChatCompletionRequest, dict(messages=[{"role": "user", "content": "Hi"}]))):
         assert request(**args).penalty_last_n == 64
@@ -634,6 +640,30 @@ def test_server_penalty_window_and_chat_response():
             assert request(**args, penalty_last_n=window).model_dump()["penalty_last_n"] == window
         with pytest.raises(ValueError, match="penalty_last_n"):
             request(**args, penalty_last_n=-2)
+        for invalid in (dict(n=2), dict(logit_bias={"text": 1}), dict(logit_bias={"2147483648": 1})):
+            with pytest.raises(ValueError):
+                request(**args, **invalid)
+
+
+def test_server_completion_sampler_inputs():
+    """Both request paths must pass numeric penalties and integer token IDs to ctypes."""
+    pytest.importorskip("pydantic_settings")
+    from llama_cpp.server.app import prepare_request_resources
+    from llama_cpp.server.types import CreateCompletionRequest, CreateChatCompletionRequest
+
+    model = Mock()
+    model.tokenize.return_value = [12, 34]
+    for request in (CreateCompletionRequest, CreateChatCompletionRequest):
+        for kind, key, ids in ((None, "12", [12]), ("input_ids", "34", [34]), ("tokens", "hi", [12, 34])):
+            body = request(logit_bias_type=kind, logit_bias={key: -2.5}, present_penalty=None,
+                           frequency_penalty=None, presence_penalty=0.5)
+            kwargs = body.model_dump()
+            prepare_request_resources(body, lambda _: model, None, kwargs)
+            assert kwargs["present_penalty"] == kwargs["frequency_penalty"] == 0.0
+            assert kwargs["presence_penalty"] == 0.5
+            biases = llama_cpp.Llama._convert_logit_bias(model, kwargs["logit_bias"])
+            assert [(bias.token, bias.bias) for bias in biases] == [(i, -2.5) for i in ids]
+    model.tokenize.assert_called_with(b"hi", add_bos=False, special=True)
 
 
 def test_formatter_stop_token_boundary():

@@ -3,17 +3,13 @@ from __future__ import annotations
 from typing import List, Optional, Union, Dict
 from typing_extensions import TypedDict, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
 import llama_cpp
 
 
 model_field = Field(
     description="The model to use for generating completions.", default=None
-)
-
-max_tokens_field = Field(
-    default=16, ge=1, description="The maximum number of tokens to generate."
 )
 
 min_tokens_field = Field(
@@ -113,15 +109,41 @@ mirostat_eta_field = Field(
     default=0.1, ge=0.001, le=1.0, description="Mirostat learning rate"
 )
 
-grammar = Field(
-    default=None,
-    description="A CBNF grammar (as string) to be used for formatting the model's output.",
-)
+
+class _CompletionRequest(BaseModel):
+    """Validate shared sampling options before either endpoint starts streaming."""
+
+    model: Optional[str] = model_field
+    n: Optional[Literal[1]] = Field(default=1, description="Only one completion per request is supported.")
+    grammar: Optional[str] = Field(None, description="GBNF grammar for the generated text.")
+    present_penalty: Optional[float] = present_penalty_field
+    presence_penalty: Optional[float] = presence_penalty_field
+    frequency_penalty: Optional[float] = frequency_penalty_field
+    logit_bias_type: Optional[Literal["input_ids", "tokens"]] = Field(None)
+    logit_bias: Optional[Dict[str, float]] = Field(
+        None, description="Biases keyed by decimal token ID or by text when logit_bias_type is tokens."
+    )
+
+    @field_validator("present_penalty", "frequency_penalty", mode="before")
+    @classmethod
+    def default_null_penalty(cls, value):
+        """Treat explicit null like omission and keep the presence_penalty alias effective."""
+        return 0.0 if value is None else value
+
+    @field_validator("logit_bias")
+    @classmethod
+    def validate_bias_keys(cls, value, info: ValidationInfo):
+        """Reject malformed IDs before converting JSON keys to native int32 tokens."""
+        if value and info.data.get("logit_bias_type") != "tokens":
+            for key in value:
+                if not key.isascii() or not key.isdecimal() or int(key) > 0x7FFFFFFF:
+                    raise ValueError("Expected a non-negative 32-bit token ID or logit_bias_type='tokens'")
+        return value
 
 
-class CreateCompletionRequest(BaseModel):
+class CreateCompletionRequest(_CompletionRequest):
     prompt: Union[str, List[str]] = Field(
-        default="", description="The prompt to generate completions for."
+        default="", description="A single prompt as a string or a one-element list."
     )
     suffix: Optional[str] = Field(
         default=None,
@@ -145,27 +167,35 @@ class CreateCompletionRequest(BaseModel):
         ge=0,
         description="The number of logprobs to generate. If None, no logprobs are generated.",
     )
-    present_penalty: Optional[float] = present_penalty_field
-    presence_penalty: Optional[float] = presence_penalty_field
-    frequency_penalty: Optional[float] = frequency_penalty_field
-    logit_bias: Optional[Dict[str, float]] = Field(None)
     seed: Optional[int] = Field(None)
 
-    # ignored or currently unsupported
-    model: Optional[str] = model_field
-    n: Optional[int] = 1
-    best_of: Optional[int] = 1
     user: Optional[str] = Field(default=None)
 
     # llama.cpp specific parameters
     top_k: int = top_k_field
     repeat_penalty: float = repeat_penalty_field
     penalty_last_n: int = penalty_last_n_field
-    logit_bias_type: Optional[Literal["input_ids", "tokens"]] = Field(None)
     mirostat_mode: int = mirostat_mode_field
     mirostat_tau: float = mirostat_tau_field
     mirostat_eta: float = mirostat_eta_field
-    grammar: Optional[str] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_best_of(cls, data):
+        """Do not silently discard requests for unsupported candidate selection."""
+        if isinstance(data, dict) and "best_of" in data:
+            raise ValueError("best_of is not supported")
+        return data
+
+    @field_validator("prompt")
+    @classmethod
+    def single_prompt(cls, value):
+        """Preserve empty and single-item prompt lists without accepting batches."""
+        if isinstance(value, list):
+            if len(value) > 1:
+                raise ValueError("Only one prompt per request is supported")
+            return value[0] if value else ""
+        return value
 
     model_config = {
         "json_schema_extra": {
@@ -204,7 +234,7 @@ class ChatCompletionRequestMessage(BaseModel):
     )
 
 
-class CreateChatCompletionRequest(BaseModel):
+class CreateChatCompletionRequest(_CompletionRequest):
     messages: List[llama_cpp.ChatCompletionRequestMessage] = Field(
         default=[], description="A list of messages to generate completions for."
     )
@@ -226,12 +256,12 @@ class CreateChatCompletionRequest(BaseModel):
     )  # TODO: verify
     max_tokens: Optional[int] = Field(
         default=None,
-        description="The maximum number of tokens to generate. Defaults to inf",
+        description="Maximum generated tokens. Defaults to the remaining context capacity.",
     )
     min_tokens: int = min_tokens_field
     logprobs: Optional[bool] = Field(
         default=False,
-        description="Whether to output the logprobs or not. Default is True",
+        description="Include token log probabilities in the response.",
     )
     top_logprobs: Optional[int] = Field(
         default=None,
@@ -243,29 +273,20 @@ class CreateChatCompletionRequest(BaseModel):
     min_p: float = min_p_field
     stop: Optional[Union[str, List[str]]] = stop_field
     stream: bool = stream_field
-    present_penalty: Optional[float] = present_penalty_field
-    presence_penalty: Optional[float] = presence_penalty_field
-    frequency_penalty: Optional[float] = frequency_penalty_field
-    logit_bias: Optional[Dict[str, float]] = Field(None)
     seed: Optional[int] = Field(None)
     response_format: Optional[llama_cpp.ChatCompletionRequestResponseFormat] = Field(
         default=None,
     )
 
-    # ignored or currently unsupported
-    model: Optional[str] = model_field
-    n: Optional[int] = 1
     user: Optional[str] = Field(None)
 
     # llama.cpp specific parameters
     top_k: int = top_k_field
     repeat_penalty: float = repeat_penalty_field
     penalty_last_n: int = penalty_last_n_field
-    logit_bias_type: Optional[Literal["input_ids", "tokens"]] = Field(None)
     mirostat_mode: int = mirostat_mode_field
     mirostat_tau: float = mirostat_tau_field
     mirostat_eta: float = mirostat_eta_field
-    grammar: Optional[str] = None
 
     model_config = {
         "json_schema_extra": {
