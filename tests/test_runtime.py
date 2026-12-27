@@ -1845,6 +1845,32 @@ def test_streamed_completion_matches_token_prefixes(vocabulary_model, monkeypatc
             np.testing.assert_allclose(actual, llm.logits_to_logprobs(scores)[np.arange(len(ids)), ids])
 
 
+def test_completion_preserves_only_configured_reasoning_controls(monkeypatch):
+    """Use two real control tokens as stand-ins for Qwen4's reasoning tags."""
+    path = "./vendor/llama.cpp/models/ggml-vocab-phi-3.gguf"
+    with closing(llama_cpp.Llama(model_path=path, vocab_only=True, n_gpu_layers=0, verbose=False)) as llm:
+        start, end = "<|placeholder1|>", "<|placeholder2|>"
+        ids = llm.tokenize(f"{start}Hello<|system|>{end} world".encode(), add_bos=False, special=True)
+        monkeypatch.setattr(llm, "generate", lambda *a, **kw: iter(ids + [llm.token_eos()]))
+        prompt = [llm.token_bos()]
+        expected = f"{start} Hello{end} world"
+        assert llm.detokenize(ids) == b" Hello world"
+        llm._logits_all, llm.n_tokens = True, len(ids)
+        llm.scores = np.zeros((len(ids), llm.n_vocab()), dtype=np.single)
+        llm.scores[:, ids[-2]] = 1  # Include the closing tag in top alternatives.
+        for stop, scores in (([], None), ([end], None), (["absent"], None), ([], 1)):
+            opts = dict(reasoning_start=start, reasoning_end=end, stop=stop, logprobs=scores)
+            full = llm.create_completion(prompt, **opts)["choices"][0]
+            chunks = [c["choices"][0] for c in llm.create_completion(prompt, stream=True, **opts)]
+            text = "".join(c["text"] for c in chunks)
+            offset = expected.find(stop[0]) if stop else -1
+            assert text == full["text"] == (expected[:offset] if offset >= 0 else expected)
+            if scores:
+                assert end in full["logprobs"]["top_logprobs"][0]
+                assert end in [t for c in chunks[:-1] for t in c["logprobs"]["tokens"]]
+        assert llm.create_completion(prompt)["choices"][0]["text"] == " Hello world"
+
+
 def test_stream_custom_tokenizer_and_interrupts(vocabulary_model, monkeypatch):
     """Keep custom prefix decoding, cleanup and pending bytes local to one request."""
     llm = vocabulary_model

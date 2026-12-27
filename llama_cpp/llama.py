@@ -93,15 +93,20 @@ def _format_speculative_duration(seconds: float) -> str:
     return f"{seconds * 1000.0:.3f} ms"
 
 
+def _uses_native_decoder(llm: Llama) -> bool:
+    """Leave custom tokenizers in charge of their own special-token policy."""
+    tokenizer = getattr(llm, "tokenizer_", None)
+    return (
+        type(tokenizer) is LlamaTokenizer
+        and tokenizer._model is llm._model
+        and getattr(tokenizer.detokenize, "__func__", None) is LlamaTokenizer.detokenize
+        and getattr(llm.detokenize, "__func__", None) is Llama.detokenize
+    )
+
+
 def _can_stream_pieces(llm: Llama) -> bool:
     """Use native pieces only when decoding cannot rewrite earlier text."""
-    tokenizer = getattr(llm, "tokenizer_", None)
-    if (
-        type(tokenizer) is not LlamaTokenizer
-        or tokenizer._model is not llm._model
-        or getattr(tokenizer.detokenize, "__func__", None) is not LlamaTokenizer.detokenize
-        or getattr(llm.detokenize, "__func__", None) is not Llama.detokenize
-    ):
+    if not _uses_native_decoder(llm):
         return False
 
     # GGUF metadata does not reflect runtime tokenizer overrides.
@@ -119,6 +124,37 @@ def _can_stream_pieces(llm: Llama) -> bool:
     )
 
 
+def _reasoning_pieces(llm: Llama, start: str, end: str) -> Dict[int, bytes]:
+    """Resolve only exact, single control tokens. Ordinary text already renders."""
+    if not _uses_native_decoder(llm):
+        return {}
+    model = llm._model
+    pieces = {}
+    for marker in (start, end):
+        if not marker:
+            continue
+        raw = marker.encode("utf-8")
+        ids = model.tokenize(raw, add_bos=False, special=True)
+        if len(ids) != 1:
+            continue
+        token = ids[0]
+        if (model.token_is_control(token) and not model.token_is_eog(token)
+                and model.token_to_piece(token, special=True) == raw):
+            pieces[token] = raw
+    return pieces
+
+
+def _decode_completion(llm: Llama, tokens: List[int], prompt: List[int], tags: Dict[int, bytes]) -> bytes:
+    """Keep native whitespace handling for bulk decoding and prefix cleanup."""
+    if not tags or tags.keys().isdisjoint(tokens):
+        return llm.detokenize(tokens, prev_tokens=prompt)
+    # Native unparse_special is all-or-nothing. Exclude every other token
+    # that token_to_piece would normally hide before enabling it.
+    hidden = llama_cpp_lib.LLAMA_TOKEN_ATTR_CONTROL | llama_cpp_lib.LLAMA_TOKEN_ATTR_UNKNOWN
+    visible = [t for t in tokens if t in tags or not (llm._model.token_get_attr(t) & hidden)]
+    return llm.detokenize(visible, prev_tokens=prompt, special=True)
+
+
 def _empty_logprobs() -> CompletionLogprobs:
     """Allocate independent arrays for a completion or stream chunk."""
     return {"tokens": [], "text_offset": [], "token_logprobs": [], "top_logprobs": []}
@@ -130,6 +166,7 @@ class _CompletionStream:
     def __init__(
         self, llm: Llama, prompt: List[int], offset: int,
         stops: List[bytes], logprobs: Optional[int],
+        tags: Optional[Dict[int, bytes]] = None,
     ):
         """Start byte and score cursors at the end of the prompt."""
         self.llm = llm
@@ -139,6 +176,7 @@ class _CompletionStream:
         self.stops = stops
         self.logprobs = logprobs
         self.incremental = _can_stream_pieces(llm)
+        self.tags = tags or {}
         self.pending = b""
         self.sent = 0
         # Absolute byte end, selected logprob and alternatives for each pending token.
@@ -149,9 +187,11 @@ class _CompletionStream:
         # Let the native decoder handle leading spaces and skipped BOS tokens
         # until the first visible piece. Custom tokenizers need the full prefix.
         if self.incremental and (self.sent or self.pending):
-            data = self.pending + self.llm._model.token_to_piece(tokens[-1])
+            # Only consult the allowlist when llama.cpp skipped a piece.
+            piece = self.llm._model.token_to_piece(tokens[-1]) or self.tags.get(tokens[-1], b"")
+            data = self.pending + piece
         else:
-            data = self.llm.detokenize(tokens, prev_tokens=self.prompt)[self.sent:]
+            data = _decode_completion(self.llm, tokens, self.prompt, self.tags)[self.sent:]
 
         if self.logprobs is not None:
             self._record_scores(tokens, data)
@@ -179,11 +219,11 @@ class _CompletionStream:
             if i == token:
                 continue
             if self.incremental and (self.sent or self.pending):
-                piece = llm._model.token_to_piece(int(i))
+                piece = llm._model.token_to_piece(int(i)) or self.tags.get(int(i), b"")
             else:
                 prefix = tokens[:-1] + [int(i)]
                 offset = self.sent + len(self.pending)
-                piece = llm.detokenize(prefix, prev_tokens=self.prompt)[offset:]
+                piece = _decode_completion(llm, prefix, self.prompt, self.tags)[offset:]
             top[piece.decode("utf-8", errors="ignore")] = float(scores[i])
 
         # A tokenizer may fold a trailing space into punctuation or replace
@@ -3827,9 +3867,12 @@ class Llama:
                 }],
             }
 
+        tags = _reasoning_pieces(self, reasoning_start, reasoning_end)
+        collect = bool(tags and stop_sequences and not stream and logprobs is None)
+        fragments: List[str] = []
         output = (
-            _CompletionStream(self, prompt_tokens, len(prompt), stop_sequences, logprobs)
-            if stream or logprobs is not None else None
+            _CompletionStream(self, prompt_tokens, len(prompt), stop_sequences, logprobs, tags)
+            if stream or logprobs is not None or collect else None
         )
         finish_reason: Literal["stop", "length", "abort"] = "length"
         generated = self.generate(
@@ -3889,9 +3932,12 @@ class Llama:
                     if output.append(completion_tokens):
                         finish_reason = "stop"
                         break
-                    part = output.pop() if stream else None
+                    part = output.pop() if stream or collect else None
                     if part is not None:
-                        yield chunk(*part)
+                        if collect:
+                            fragments.append(part[0])
+                        else:
+                            yield chunk(*part)
                         if self._abort_event.is_set():
                             break
                 elif stop_sequences:
@@ -3929,11 +3975,15 @@ class Llama:
                 if self._abort_event.is_set():
                     finish_reason = "abort"
                 yield chunk("", None, finish_reason)
+            elif collect:
+                if part is not None:
+                    fragments.append(part[0])
+                text_str = "".join(fragments)
             else:
                 text_str, logprobs_or_none = part or ("", _empty_logprobs())
         else:
             if not stop_sequences:
-                text = self.detokenize(completion_tokens, prev_tokens=prompt_tokens)
+                text = _decode_completion(self, completion_tokens, prompt_tokens, tags)
             text_str = text.decode("utf-8", errors="ignore")
 
         if use_cache and finish_reason != "abort":
