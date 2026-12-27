@@ -2,7 +2,7 @@
 title: Llama Speculative Decoding
 module_name: llama_cpp.llama_speculative
 source_file: llama_cpp/llama_speculative.py
-last_updated: 2026-12-20
+last_updated: 2026-12-28
 version_target: "latest"
 ---
 
@@ -221,13 +221,16 @@ rejected continuations. It keeps all matching positions unless capped.
 ### Server configuration
 
 ```bash
-python -m llama_cpp.server --model target.gguf \
+python -m llama_cpp.server --model /path/to/model/target.gguf \
   --draft_model ngram-map-k --draft_model_num_pred_tokens 10
 ```
 
 The server accepts `ngram-map-k` and uses a fixed three-token key.
 `--draft_model_num_pred_tokens` sets `ngram_size_m` and defaults to 10.
 Omit `--draft_model` to disable speculative decoding.
+The [server setting](../features/multi-model.md#per-model-settings) `--load_mtp true`
+loads built-in MTP weights only. To generate with MTP, use the Python
+`SpecConfig` API described on this page.
 
 ### K4V mode
 

@@ -35,6 +35,9 @@ and context resources according to the loading and offloading parameters.
 `vocab_only=True` avoids loading weight tensors, while `no_alloc=True` simulates
 model allocation for inspection and planning rather than inference.
 
+For HTTP deployments, check the [Python server settings](../features/multi-model.md#per-model-settings).
+The server has its own defaults for GPU offloading, batch size, context length and logits.
+
 ### Core Model & Hardware Parameters
 
 | Parameter | Type | Default | Description |
@@ -221,6 +224,7 @@ For [MTP decoding](../modules/LlamaSpeculative.md#mtp-engine), configure
 | `op_offload` | `Optional[bool]` | `None` | Whether supported host tensor operations may be offloaded to a device. `None` keeps llama.cpp's default. |
 | `swa_full` | `Optional[bool]` | `None` | Use a full-size sliding-window-attention cache. `None` keeps llama.cpp's default. |
 | `kv_unified` | `Optional[bool]` | `None` | Use a shared KV buffer for all sequences; otherwise total capacity is partitioned across `n_seq_max` slots. `None` preserves the native default. `LlamaEmbedding` forces `True`. |
+| `kv_offload_dir` | `Optional[Union[str, os.PathLike[str]]]` | `None` | Added in 0.4.12. Directory for a temporary memory-mapped KV file on supported sparse attention models. Requires Linux or macOS. `None` or an empty string disables it. |
 | `type_k` / `type_v` | `Optional[int]` | `None` | [KV cache data types](#kv-cache-data-types) for keys and values. `None` keeps the native default for each. |
 | `type_act` | `Optional[int]` | `None` | [Activation precision](#activation-precision) for intermediate tensors. Defaults to F32. |
 
@@ -837,8 +841,9 @@ a replacement character at the end.
 
 Pass sampling options per request. `create_completion()`, `__call__()`, and
 `create_chat_completion()` use `temperature`; `generate()` and `sample()` use
-`temp`. Custom chat handlers decide which options to forward. The server
-accepts `penalty_last_n` on both `/v1/completions` and `/v1/chat/completions`.
+`temp`. Custom chat handlers decide which options to forward. Both HTTP
+completion endpoints accept `penalty_last_n`. See [server request options](../features/multi-model.md#request-options-and-upgrades)
+for token biases, penalty aliases and request limits.
 
 In 0.4.12, the built-in text and MTMD chat handlers forward `penalty_last_n`,
 `dynatemp_range`, `dynatemp_exponent`, `min_keep`, and `grammar_lazy` to the

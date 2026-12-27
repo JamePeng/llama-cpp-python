@@ -50,6 +50,7 @@ from your installation.
 | [Caching and State Reuse](features/caching.md) | Live prefixes, full snapshots, partial checkpoints, ownership, and cache misses. |
 | [Embeddings and Reranking](features/embeddings-rerank.md) | Sentence and text/image/audio embeddings, token-level vectors, normalization, streaming batches, similarity output, and cross-encoder reranking. |
 | [Grammar and Constrained Generation](features/grammar.md) | GBNF and JSON Schema usage, numeric intersections, depth limits, reusable definitions, lazy sampling, and conversion limitations. |
+| [Python Server and Model Switching](features/multi-model.md) | Start the Python server, route requests by alias, configure loading, MoE, KV caches and logging, and diagnose rejected requests. |
 | [RPC Model Offloading](features/rpc.md) | Build and start an RPC backend, select remote and local devices, handle registration failures, and use multimodal models. |
 
 ### Examples
@@ -96,6 +97,7 @@ from your installation.
 | Read text aloud | [Generate speech](examples/audio/audio-tts.md#usage) | A WAV file I can play |
 | Extract fields from text | [Request structured JSON](core/Llama.md#structured-json-output) | A JSON string to parse in the next step |
 | Find relevant documents | [Choose embeddings or reranking](features/embeddings-rerank.md#when-to-use) | Vectors for search or scores for sorting results |
+| Serve several local models | [Switch models by alias](features/multi-model.md#switch-models-by-alias) | One HTTP endpoint with separate settings for each model |
 
 ### Build with a coding assistant
 
@@ -136,6 +138,7 @@ For model configuration and reuse:
 1. [Llama Cache](modules/LlamaCache.md)
 2. [Caching and State Reuse](features/caching.md)
 3. [Logger](modules/Logger.md)
+4. [Python server settings and model switching](features/multi-model.md)
 
 For embeddings and reranking:
 
@@ -195,6 +198,7 @@ are excluded.
 - [`features/caching.md`](features/caching.md)
 - [`features/embeddings-rerank.md`](features/embeddings-rerank.md)
 - [`features/grammar.md`](features/grammar.md)
+- [`features/multi-model.md`](features/multi-model.md)
 - [`features/rpc.md`](features/rpc.md)
 - [`examples/vision/vision-qwen.md`](examples/vision/vision-qwen.md)
 - [`examples/vision/vision-inkling2.md`](examples/vision/vision-inkling2.md)
@@ -210,7 +214,7 @@ are excluded.
 
 - Basic and chat-completion examples
 - Additional vision models and audio-input examples
-- Multi-model and tool-call feature guides
+- Tool-call feature guide
 - Common and MCP type references
 - Additional backend diagnostics
 
