@@ -444,6 +444,13 @@ With the default tokenizer, two independent options control special tokens.
   whose markers should become token IDs. The native wrapper returned by
   `llm.tokenizer()` defaults to `special=True` in `tokenize()` and `encode()`.
 
+In streaming and non-streaming completions, the built-in decoder preserves
+generated `reasoning_start` and `reasoning_end` markers that each match a single
+non-EOG control token. Other control tokens stay hidden. For example, Qwen4
+templates can supply `<think>` in the prompt, so only `</think>` appears in
+the reply. Use `stop=["</think>"]` to stop before that marker. Direct calls
+to `llm.detokenize()` still default to `special=False`.
+
 If you supplied `tokenizer=` to the constructor, `llm.tokenize()` and
 `llm.detokenize()` delegate to it. A custom tokenizer may use `prev_tokens`
 for incremental decoding. The default ignores it. `llm.tokenizer()` and
