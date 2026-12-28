@@ -128,6 +128,7 @@ prefix a field name with `--` on the command line. For example,
 | `load_mode`, `lazy_mode` | Both `auto` | Select [file loading](../../server.md#model-loading-mode). Lazy reads require mmap. Choose `off` (0), `auto` (1) for eligible tensors above 4 GiB, or `on` (2) for all eligible tensors. |
 | `cpu_moe`, `n_cpu_moe` | `false`, `0` | Keep expert weights for all layers or the first N layers on CPU. `cpu_moe=true` takes precedence. |
 | `moe_cache_size`, `moe_cache_cpu_share` | `0`, `0.0` | Set a GPU cache budget in bytes for host experts. Zero disables caching. The CPU share ranges from 0 to 1. The example requests 1 GiB and a 50% share of misses. |
+| `moe_cache_host_size` | `0` | Optional host RAM budget in bytes for file-backed experts. Requires a positive `moe_cache_size`. The Python server CLI also takes bytes (`--moe_cache_host_size`), while llama.cpp's `--moe-cache-host-mib` takes MiB. |
 | `n_threads`, `n_threads_batch` | Half, all logical CPUs | Set generation and batch threads. Use `-1` for all logical CPUs in either field. |
 | `numa` | `false` | Use a boolean or a [NUMA strategy ID](../core/Llama.md#numa-strategies). |
 | `kv_overrides` | None | Override GGUF metadata with `key=type:value` entries. Types are `bool`, `int`, `float` and `str`. Strings can contain `:` and `=`. |

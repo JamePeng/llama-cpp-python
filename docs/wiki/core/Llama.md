@@ -159,7 +159,7 @@ Pass a member of `llama_cpp.llama_split_mode` as `split_mode`.
 | `LLAMA_SPLIT_MODE_TENSOR` | 3 | Split weights and KV cache for tensor parallelism (experimental). |
 
 `TENSOR` requires a supported architecture and [Flash Attention](#attention-and-flash-attention).
-Leave `moe_cache_size=0` in this mode.
+Leave both `moe_cache_size` and `moe_cache_host_size` at zero in this mode.
 
 #### NUMA Strategies
 
@@ -186,11 +186,20 @@ before loading the first model. Pass these constants directly from `llama_cpp`.
 | `n_rs_seq` | `int` | `0` | Experimental recurrent-state snapshots retained per sequence for rollback. `0` disables rollback snapshots. |
 | `n_outputs_max` | `int` | `0` | Maximum outputs in a physical batch. `0` uses the effective `n_batch`; encoder models also use `n_batch` regardless of this override. |
 | `n_outputs_max_per_seq` | `int` | `1` | Maximum outputs per sequence with an attached backend sampler. `0` uses the effective `n_outputs_max`; larger values are capped at that limit. |
-| `moe_cache_size` | `int` | `0` | Experimental device cache budget in bytes for MoE experts kept in host memory, distributed among devices like layers. `0` disables it. Requires a GPU and MoE model; tensor parallelism is unsupported. |
+| `moe_cache_size` | `int` | `0` | Experimental device cache budget in bytes for MoE experts kept in host memory, distributed among devices like layers. `0` disables it. Requires a GPU and MoE model; tensor parallelism is unsupported. See [Qwen4 cache tuning](#qwen4-35b-a3b-moe-cache-tuning). |
 | `moe_cache_cpu_share` | `float` | `0.0` | Experimental share of MoE cache misses computed on CPU instead of uploaded to GPU when caching is enabled. Must be finite and in `[0, 1]`; `0` uploads all misses. Preserved when serializing and restoring constructor settings. |
+| `moe_cache_host_size` | `int` | `0` | Experimental host RAM budget in bytes for an LRU cache between the device cache and memory-mapped expert weights. Requires `moe_cache_size > 0` when enabled. Zero disables only the host tier. |
 | `n_threads` | `Optional[int]` | `None` | CPU threads for single-token microbatches. Defaults to half the logical CPU count, rounded down, with a minimum of one. |
 | `n_threads_batch` | `Optional[int]` | `None` | CPU threads for multi-token microbatches, including prompt processing and speculative verification. Defaults to the logical CPU count. |
 | `ctx_type` | `int` | `LLAMA_CONTEXT_TYPE_DEFAULT` | [Context type](#context-types) for the main model or an MTP draft. |
+
+**Caching file-backed MoE experts.** When expert weights exceed available RAM,
+try `moe_cache_size=512 * 1024**2` and `moe_cache_host_size=2 * 1024**3`
+for a 512 MiB device cache and a 2 GiB host cache. The host tier uses RAM
+that would otherwise be available to the OS page cache. Layers skip this tier
+if their experts are already pinned or all fit in the device cache. Check `n_slots` and `hits` with
+[`llama_test_get_moe_cache_host_info(llm.ctx)`](../modules/LlamaCppBindings.md#quantization-and-memory-queries)
+before increasing the budget.
 
 #### Context Types
 
@@ -1092,6 +1101,61 @@ Compare default scheduling with a P-core set at the same thread count
 and expert placement. Then test adding E-cores and vary `n_threads_batch`
 for prefill and multi-token verification. Memory bandwidth and waits for
 slower workers can limit gains. [Benchmark details](../modules/LlamaSpeculative.md#hybrid-cpus-and-speculative-decoding)
+
+### Qwen4-35B-A3B MoE cache tuning
+
+For a **10,240-token prompt**, the 3 GiB cache gave the fastest first
+response. The 24 GiB cache was fastest on follow-ups that reused the prompt.
+The 4.5 GiB setting is a starting point for mixed workloads.
+
+| Workload | `n_cpu_moe` | `moe_cache_size` | `moe_cache_cpu_share` | First turn | Follow-up |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 11 | 0 | 0.0 | 45.50 s | 2.36 s |
+| Long prompts | 14 | 3 GiB | 0.5 | **38.35 s** | 1.86 s |
+| Mixed use | 16 | 4.5 GiB | 0.8 | 41.62 s | 1.63 s |
+| Multi-turn chat | 40 | 24 GiB | 0.0 | 42.42 s | **1.50 s** |
+
+Set `cpu_moe=False` so `n_cpu_moe` takes effect. Pass `moe_cache_size` in
+bytes, e.g. `4608 * 1024**2` for 4.5 GiB. The CPU share applies to cache misses.
+
+**Retune for your model, quantization, hardware and context length.** Reserve
+VRAM for the KV cache, draft model and any media inputs first. The 24 GiB
+configuration left as little as 636 MiB free on this RTX 5090. Compare a
+fresh prompt and a follow-up at the lengths you actually use.
+
+<details>
+<summary>Qwen4 timings and throughput at 512, 2,048 and 10,240 input tokens</summary>
+
+Qwen4-35B-A3B Q8_0 with external PLE Q8_0, RTX 5090 (32 GiB) and i7-12700KF.
+We used `n_ctx=20480`, `n_batch=n_ubatch=128`, `n_threads=10`,
+`n_threads_batch=20`, `n_gpu_layers=-1`, MMAP and `moe_cache_host_size=0`.
+Speculative decoding was off.
+
+Each turn generated 128 tokens with greedy sampling. The follow-up reused
+the live context and added 128 new tokens. Times exclude loading and warm-up.
+Prefill and decode rates below are for the first turn.
+
+| Input tokens | GPU cache | Prefill (tok/s) | Decode (tok/s) | First turn (s) | Follow-up (s) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 512 | Off | 189.67 | 84.89 | 4.26 | 2.07 |
+| 512 | 3 GiB | 202.98 | 88.26 | 4.04 | 1.86 |
+| 512 | 4.5 GiB | 196.40 | 93.78 | 4.04 | 1.55 |
+| 512 | 24 GiB | 189.90 | 91.55 | 4.15 | 1.44 |
+| 2,048 | Off | 219.47 | 77.80 | 11.04 | 2.33 |
+| 2,048 | 3 GiB | 244.17 | 82.68 | 10.00 | 1.78 |
+| 2,048 | 4.5 GiB | 228.78 | 85.04 | 10.53 | 1.74 |
+| 2,048 | 24 GiB | 239.61 | 89.38 | 10.04 | 1.41 |
+| 10,240 | Off | 234.56 | 73.57 | 45.50 | 2.36 |
+| 10,240 | 3 GiB | 278.52 | 84.10 | 38.35 | 1.86 |
+| 10,240 | 4.5 GiB | 255.33 | 88.85 | 41.62 | 1.63 |
+| 10,240 | 24 GiB | 250.79 | 83.99 | 42.42 | 1.50 |
+
+Each row uses the matching layer count and CPU share above. At 10,240
+tokens, the baseline, 3 GiB and 24 GiB rows show medians of two runs.
+Other rows are single runs. Background CPU load and generated text varied,
+so treat small differences as inconclusive.
+
+</details>
 
 ### External Threadpool Management
 

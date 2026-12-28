@@ -276,10 +276,12 @@ the borrowed handle.
 | `llama_quant_get_fallback_type(tensor, type)` | GGML type compatible with the tensor shape. Pass a tensor type such as the integer returned by `llama_ftype_get_default_type(ftype)`. |
 | `llama_get_memory_available()` | Host RAM available without swapping, in bytes. Zero means unknown. |
 | `llama_model_lazy_size(model)` | Bytes of host weights read on demand from the mapped file. |
+| `llama_model_moe_cache_host_experts_size(model)` | Total bytes of host experts eligible for device caching, including scales. This value measures eligible weights, not allocated cache memory. |
 | `llama_model_moe_cache_borrow_n_tokens(model, dev)` | Largest microbatch in tokens that keeps experts in the device compute buffer. Zero means the device lends no buffer. |
 | `llama_get_moe_cache_borrow_size(ctx, dev)` | Bytes used for cached experts, or the planned size with `no_alloc=True`. |
 | `llama_get_compute_shareable(ctx)` | Whether a compatible paired context can share compute buffers. A true result alone does not confirm sharing is active. |
 | `llama_test_get_moe_cache_borrow_info(ctx, dev)` | Diagnostic snapshot with cached layer count (`n_layers`), microbatch limit (`n_tokens`) and fill count (`n_fill`). |
+| `llama_test_get_moe_cache_host_info(ctx)` | Returns a `llama_test_moe_cache_host_info` snapshot by value. Check `n_slots` for host capacity, `device_misses`, `hits`, `misses` and `fallback` for expert uploads, and `large_hits` and `large_misses` for large batches. |
 
 ### Sequence state and feature capture
 

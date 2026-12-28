@@ -2810,7 +2810,7 @@ python3 -m llama_cpp.server --hf_model_repo_id Qwen/Qwen2-0.5B-Instruct-GGUF --m
 | Goal | Server settings |
 | --- | --- |
 | Load large models | Add local GGUF shards with `--model_shards`. Use `--load_mode mmap --lazy_mode auto` for on-demand reads of eligible tensors. |
-| Balance CPU and GPU work | Place expert weights with `--n_cpu_moe` and tune `--moe_cache_size` and `--moe_cache_cpu_share`. |
+| Balance CPU and GPU work | Place experts with `--n_cpu_moe` and tune `--moe_cache_size` and `--moe_cache_cpu_share`. For file-backed experts, optionally set `--moe_cache_host_size` in bytes. |
 | Reduce memory use | Choose KV types with `--type_k` and `--type_v`. Use `--logits_all false` if you do not need log probabilities. |
 | Reuse long prompts | Tune `--ctx_checkpoints` and `--checkpoint_interval` for hybrid models. Use `--checkpoint_on_device true` to keep checkpoint tensors on the device. |
 

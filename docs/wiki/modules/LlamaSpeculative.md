@@ -602,7 +602,9 @@ model decoding and drafting.
 - **CPU MoE.** [Tune expert placement](../core/Llama.md#cpu-moe-on-hybrid-processors)
   for each model and machine. With `cpu_moe=False`, vary `n_cpu_moe` and
   reload between runs. Leave VRAM for the draft and KV cache. An external
-  draft has its own `draft_cpu_moe` and `draft_n_cpu_moe`.
+  draft has its own `draft_cpu_moe` and `draft_n_cpu_moe`. The device and host
+  expert caches (`moe_cache_size` and `moe_cache_host_size`) apply only to the
+  target. Draft contexts also reset `moe_cache_cpu_share` to zero.
 
 The Qwen4 test held `n_cpu_moe=16` and both target thread counts at `8`.
 The optimal split depends on the model and hardware. Across six pairs of
