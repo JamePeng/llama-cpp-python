@@ -9,7 +9,7 @@ from pydantic_settings import BaseSettings
 
 import llama_cpp
 from llama_cpp._logger import _normalize_verbosity, get_log_filters
-from llama_cpp.llama import Llama, _validate_type_act
+from llama_cpp.llama import Llama, _validate_moe_cache_sizes, _validate_type_act
 
 # Disable warning for model and model_alias settings
 BaseSettings.model_config["protected_namespaces"] = ()
@@ -271,6 +271,10 @@ class ModelSettings(BaseSettings):
         default=0.0, ge=0.0, le=1.0,
         description="Fraction of MoE cache misses computed on CPU when caching is enabled. Zero uploads all misses.",
     )
+    moe_cache_host_size: int = Field(
+        default=0, ge=0,
+        description="Host RAM cache for file-backed MoE experts in bytes. Requires moe_cache_size > 0. Zero disables it.",
+    )
     # KV cache and activation types
     type_k: Optional[int] = Field(
         default=None,
@@ -333,6 +337,7 @@ class ModelSettings(BaseSettings):
     @model_validator(mode="after")
     def validate_context_options(self):
         """Catch incompatible context settings before model allocation."""
+        _validate_moe_cache_sizes(self.moe_cache_size, self.moe_cache_host_size)
         batch = min(self.n_ctx or self.n_batch, self.n_batch)
         if self.n_rs_seq and min(batch, self.n_ubatch) <= self.n_rs_seq + 1:
             raise ValueError("Recurrent rollback requires effective n_ubatch > n_rs_seq + 1")

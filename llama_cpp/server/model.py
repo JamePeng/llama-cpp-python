@@ -338,6 +338,7 @@ class LlamaProxy:
             n_outputs_max_per_seq=settings.n_outputs_max_per_seq,
             moe_cache_size=settings.moe_cache_size,
             moe_cache_cpu_share=settings.moe_cache_cpu_share,
+            moe_cache_host_size=settings.moe_cache_host_size,
             kv_offload_dir=settings.kv_offload_dir,
             n_threads=settings.n_threads,
             n_threads_batch=settings.n_threads_batch,
