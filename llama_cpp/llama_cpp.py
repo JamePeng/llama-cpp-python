@@ -1014,6 +1014,7 @@ llama_sampler_seq_config_p = ctypes.POINTER(llama_sampler_seq_config)
 
 #     size_t moe_cache_size; // device cache bytes for host-memory MoE experts, 0 = disabled [EXPERIMENTAL]
 #     float moe_cache_cpu_share; // share of cache misses computed on CPU instead of uploaded [EXPERIMENTAL]
+#     size_t moe_cache_host_size; // host RAM tier in bytes between the device cache and the model files, 0 = disabled [EXPERIMENTAL]
 
 #     // directory for a file that holds the K/V of the sparse attention layers, mapped to host memory, nullptr = off
 #     // Linux and macOS only [EXPERIMENTAL]
@@ -1083,6 +1084,7 @@ class llama_context_params(ctypes.Structure):
 
         moe_cache_size (int): Device cache bytes for host-memory MoE experts, split among devices like layers; 0 disables it. Experimental.
         moe_cache_cpu_share (float): Share of MoE cache misses computed on CPU, from 0 to 1; 0 uploads all misses. Experimental.
+        moe_cache_host_size (int): Host RAM cache in bytes between the device cache and model files. Zero disables it. Experimental.
         kv_offload_dir (bytes or None): Directory for file-backed sparse attention K/V on Linux and macOS. None disables it.
 
         abort_callback (ggml_abort_callback): abort callback if it returns true, execution of llama_decode() will be aborted
@@ -1131,6 +1133,7 @@ class llama_context_params(ctypes.Structure):
         type_act: int
         moe_cache_size: int
         moe_cache_cpu_share: float
+        moe_cache_host_size: int
         kv_offload_dir: Optional[bytes]
         abort_callback: Callable[[ctypes.c_void_p], bool]
         abort_callback_data: ctypes.c_void_p
@@ -1173,6 +1176,7 @@ class llama_context_params(ctypes.Structure):
         ("type_act", ctypes.c_int),
         ("moe_cache_size", ctypes.c_size_t),
         ("moe_cache_cpu_share", ctypes.c_float),
+        ("moe_cache_host_size", ctypes.c_size_t),
         ("kv_offload_dir", ctypes.c_char_p),
         ("abort_callback", ggml_abort_callback),
         ("abort_callback_data", ctypes.c_void_p),
@@ -6140,6 +6144,23 @@ def llama_get_memory_available() -> int:
     ...
 
 
+# LLAMA_API size_t llama_model_moe_cache_host_experts_size(const struct llama_model * model);
+@ctypes_function_llama_ext(
+    [
+        "llama_model_moe_cache_host_experts_size",
+        "?llama_model_moe_cache_host_experts_size@@YA_KPEBUllama_model@@@Z",
+        "__Z39llama_model_moe_cache_host_experts_sizePK11llama_model",
+        "_Z39llama_model_moe_cache_host_experts_sizePK11llama_model",
+    ],
+    [llama_model_p_ctypes],
+    ctypes.c_size_t,
+    required=False,
+)
+def llama_model_moe_cache_host_experts_size(model: llama_model_p, /) -> int:
+    """Return bytes of host-resident experts eligible for device caching, including scales."""
+    ...
+
+
 # LLAMA_API uint32_t llama_model_moe_cache_borrow_n_tokens(const struct llama_model * model, ggml_backend_dev_t dev);
 @ctypes_function_llama_ext(
     [
@@ -6223,6 +6244,46 @@ def llama_test_get_moe_cache_borrow_info(
     ctx: llama_context_p, dev: ctypes.c_void_p, /
 ) -> llama_test_moe_cache_borrow_info:
     """Return diagnostic counters by value. A context without an MoE cache returns zeros."""
+    ...
+
+
+# struct llama_test_moe_cache_host_info {
+#     int64_t n_slots;       // slots of the host tier, 0 if none
+#     size_t  device_misses; // experts uploaded by the lookups on the host
+#     size_t  hits;          // of those, served by the host tier
+#     size_t  misses;        // of those, read into the host tier
+#     size_t  fallback;      // of those, read without the host tier
+#     size_t  large_hits;    // expert tensors that large batches uploaded from the host tier
+#     size_t  large_misses;  // and from the model files
+# };
+class llama_test_moe_cache_host_info(ctypes.Structure):
+    """Host cache capacity and expert transfer counters for decoding and large batches."""
+
+    _fields_ = [
+        ("n_slots", ctypes.c_int64),
+        ("device_misses", ctypes.c_size_t),
+        ("hits", ctypes.c_size_t),
+        ("misses", ctypes.c_size_t),
+        ("fallback", ctypes.c_size_t),
+        ("large_hits", ctypes.c_size_t),
+        ("large_misses", ctypes.c_size_t),
+    ]
+
+
+# LLAMA_API llama_test_moe_cache_host_info llama_test_get_moe_cache_host_info(const struct llama_context * ctx);
+@ctypes_function_llama_ext(
+    [
+        "llama_test_get_moe_cache_host_info",
+        "?llama_test_get_moe_cache_host_info@@YA?AUllama_test_moe_cache_host_info@@PEBUllama_context@@@Z",
+        "__Z34llama_test_get_moe_cache_host_infoPK13llama_context",
+        "_Z34llama_test_get_moe_cache_host_infoPK13llama_context",
+    ],
+    [llama_context_p_ctypes],
+    llama_test_moe_cache_host_info,
+    required=False,
+)
+def llama_test_get_moe_cache_host_info(ctx: llama_context_p, /) -> llama_test_moe_cache_host_info:
+    """Return a snapshot by value. A context without an MoE cache returns zeros."""
     ...
 
 
