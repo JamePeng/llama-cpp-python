@@ -105,6 +105,7 @@ def test_native_context_parameter_layouts():
         ("include/llama.h", "llama_model_probe_data"),
         ("include/llama.h", "llama_model_quantize_params"),
         ("src/llama-ext.h", "llama_test_moe_cache_borrow_info"),
+        ("src/llama-ext.h", "llama_test_moe_cache_host_info"),
         ("tools/mtmd/mtmd.h", "mtmd_context_params"),
         *(("tools/mtmd/mtmd.h", name) for name in (
             "mtmd_caps", "mtmd_gen_audio_info", "mtmd_gen_inp", "mtmd_gen_out", "mtmd_gen_state_params",
@@ -173,7 +174,7 @@ def test_context_options_validation_and_restore(monkeypatch, tmp_path):
     lib, cls = internals.llama_cpp, llama_cpp.Llama
     f32, bf16 = llama_cpp.GGMLType.GGML_TYPE_F32, llama_cpp.GGMLType.GGML_TYPE_BF16
     native = lib.llama_context_default_params()
-    assert native.kv_offload_dir is None and native.type_act == f32
+    assert native.moe_cache_host_size == 0 and native.kv_offload_dir is None and native.type_act == f32
     monkeypatch.setattr(cls, "_Llama__backend_initialized", True)
     defaults = Mock(side_effect=lib.llama_context_params)
     monkeypatch.setattr(lib, "llama_context_default_params", defaults)
@@ -183,6 +184,10 @@ def test_context_options_validation_and_restore(monkeypatch, tmp_path):
     for invalid in (False, 0.0, "30", -1, 1, 2**32 + 30):
         with pytest.raises(ValueError, match="type_act"):
             cls(MODEL, type_act=invalid, verbose=False)
+    overflow = ctypes.c_size_t(-1).value + 1
+    for device, host in ((0, 1), (1024, -1), (1024, overflow), (overflow, 1)):
+        with pytest.raises(ValueError, match="moe_cache_"):
+            cls(MODEL, moe_cache_size=device, moe_cache_host_size=host, verbose=False)
     for share in (-0.1, 1.1, float("nan"), float("inf"), float("-inf")):
         with closing(object.__new__(cls)) as model:
             with pytest.raises(ValueError, match="moe_cache_cpu_share"):
@@ -204,19 +209,21 @@ def test_context_options_validation_and_restore(monkeypatch, tmp_path):
         encoded = os.fsencode(directory) if directory else None
         with closing(object.__new__(cls)) as model:
             with pytest.raises(RuntimeError, match="model load boundary"):
-                model.__init__(MODEL, moe_cache_size=1024, moe_cache_cpu_share=share,
+                model.__init__(MODEL, moe_cache_size=1024, moe_cache_cpu_share=share, moe_cache_host_size=4096,
                                kv_offload_dir=directory, type_act=act, verbose=False)
             assert model.context_params.moe_cache_cpu_share == pytest.approx(share)
             assert model.context_params.kv_offload_dir == encoded
             model.chat_format = model.chat_handler = model.speculative_config = None
             state = model.__getstate__()
         assert state["moe_cache_cpu_share"] == pytest.approx(share)
+        assert state["moe_cache_host_size"] == 4096
         assert state["kv_offload_dir"] == (str(directory) if directory else None)
         assert state["type_act"] == (f32 if act is None else act)
 
         legacy = state.copy()
         del legacy["type_act"]
         del legacy["moe_cache_cpu_share"]
+        del legacy["moe_cache_host_size"]
         del legacy["kv_offload_dir"]
         for settings, expected, kv_dir in ((state, share, encoded), (legacy, 0.0, None)):
             with closing(object.__new__(cls)) as restored:
@@ -224,6 +231,7 @@ def test_context_options_validation_and_restore(monkeypatch, tmp_path):
                     restored.__setstate__(settings)
                 assert restored.context_params.moe_cache_cpu_share == pytest.approx(expected)
                 assert restored.context_params.moe_cache_size == 1024
+                assert restored.context_params.moe_cache_host_size == settings.get("moe_cache_host_size", 0)
                 assert restored.context_params.kv_offload_dir == kv_dir
                 assert restored.context_params.type_act == settings.get("type_act", f32)
 
@@ -252,6 +260,7 @@ def test_server_context_options_reach_model(monkeypatch):
         args = parser.parse_args([
             "--model", MODEL, option, value, "--n_gpu_layers", layers, "--numa", numa,
             "--model_shards", "ple.gguf", "--load_mode", "mmap", "--lazy_mode", "on", "--n_cpu_moe", "12",
+            "--moe_cache_size", "1024", "--moe_cache_host_size", "4096",
             "--n_keep", "32", "--n_rs_seq", "2", "--logits_all", "false",
             "--n_outputs_max", "8", "--n_outputs_max_per_seq", "4",
             "--type_k", "Q8_0", "--type_v", "1", "--kv_offload_dir", "",
@@ -266,6 +275,7 @@ def test_server_context_options_reach_model(monkeypatch):
         assert (params["load_mode"], params["lazy_mode"]) == (1, 2)
         assert (params["type_k"], params["type_v"], params["verbosity"]) == (8, 1, 2)
         assert params["log_filters"] == ["CUDA Graph", "debug"] and params["moe_cache_cpu_share"] == 0.5
+        assert params["moe_cache_host_size"] == 4096
         assert params["type_act"] == expected
         assert params["n_gpu_layers"] == (-2 if layers == "all" else -1)
         assert params["numa"] == (2 if numa == "2" else False)
@@ -284,12 +294,12 @@ def test_server_context_options_reach_model(monkeypatch):
     assert remote["log_filters"] == [] and remote["verbosity"] == 0
     assert all(remote[k] == getattr(config, k) for k in shared)
     for invalid in (dict(type_v="q8_0", flash_attn_type=0), dict(n_rs_seq=3, n_batch=4),
-                    dict(n_seq_max=2, n_outputs_max=1, logits_all=False)):
+                    dict(n_seq_max=2, n_outputs_max=1, logits_all=False), dict(moe_cache_host_size=1)):
         with pytest.raises(ValueError):
             ModelSettings(model=MODEL, **invalid)
     for option, invalid in (
         ("numa", 5), ("n_gpu_layers", -3), ("n_threads", -2), ("lazy_mode", 3),
-        ("n_cpu_moe", -1), ("moe_cache_cpu_share", 1.1), ("checkpoint_interval", 0),
+        ("n_cpu_moe", -1), ("moe_cache_cpu_share", 1.1), ("moe_cache_host_size", -1), ("checkpoint_interval", 0),
         ("ctx_checkpoints", -1), ("type_k", "bad"), ("type_v", 999), ("verbosity", "bad"),
         ("n_outputs_max", 1), ("n_rs_seq", -1),
     ):
@@ -407,6 +417,8 @@ def test_model_load_mode_and_context_queries():
         dev = _ggml.ggml_backend_dev_by_type(_ggml.GGMLBackendDevType.GGML_BACKEND_DEVICE_TYPE_CPU)
         assert dev and llama_cpp.llama_get_memory_available() >= 0
         assert llama_cpp.llama_model_lazy_size(model.model) == 0
+        assert llama_cpp.llama_model_moe_cache_host_experts_size(model.model) == 0
+        assert not any(bytes(llama_cpp.llama_test_get_moe_cache_host_info(model.ctx)))
         assert llama_cpp.llama_model_moe_cache_borrow_n_tokens(model.model, dev) == 0
         assert llama_cpp.llama_get_moe_cache_borrow_size(model.ctx, dev) == 0
         assert isinstance(llama_cpp.llama_get_compute_shareable(model.ctx), bool)
