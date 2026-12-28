@@ -176,6 +176,7 @@ def test_draft_context_does_not_inherit_target_embedding_mode_or_moe_cache():
     target.pooling_type = llama_cpp_lib.LLAMA_POOLING_TYPE_MEAN
     target.moe_cache_size = 64 * 1024 * 1024
     target.moe_cache_cpu_share = 0.5
+    target.moe_cache_host_size = 128 * 1024 * 1024
 
     draft = LlamaMTPDecoding._copy_draft_context_params(
         target, llama_cpp_lib.LLAMA_POOLING_TYPE_UNSPECIFIED
@@ -185,9 +186,10 @@ def test_draft_context_does_not_inherit_target_embedding_mode_or_moe_cache():
     assert target.pooling_type == llama_cpp_lib.LLAMA_POOLING_TYPE_MEAN
     assert target.moe_cache_size == 64 * 1024 * 1024
     assert target.moe_cache_cpu_share == 0.5
+    assert target.moe_cache_host_size == 128 * 1024 * 1024
     assert draft.embeddings is False
     assert draft.pooling_type == llama_cpp_lib.LLAMA_POOLING_TYPE_UNSPECIFIED
-    assert draft.moe_cache_size == 0
+    assert draft.moe_cache_size == draft.moe_cache_host_size == 0
     assert draft.moe_cache_cpu_share == 0.0
 
 

@@ -1080,9 +1080,10 @@ class _LlamaModelDraftEngine(LlamaSpecEngine):
         params = type(context_params).from_buffer_copy(context_params)
         params.embeddings = False
         params.pooling_type = pooling_type_unspecified
-        # llama.cpp reserves the host-expert device cache for the target context.
+        # Both the device and host expert caches belong to the target context.
         params.moe_cache_size = 0
         params.moe_cache_cpu_share = 0.0
+        params.moe_cache_host_size = 0
         # Reassign the string because from_buffer_copy only copies its address.
         params.kv_offload_dir = None if has_draft_model else context_params.kv_offload_dir
         return params
