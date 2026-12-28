@@ -326,6 +326,15 @@ def _llama_native_abort_callback(data: ctypes.c_void_p) -> bool:
     return bool(ctypes.cast(data, ctypes.POINTER(ctypes.c_bool)).contents.value)
 
 
+def _validate_moe_cache_sizes(moe_cache_size: int, moe_cache_host_size: int) -> None:
+    """Reject invalid budgets before ctypes can wrap them to size_t."""
+    for name, size in (("moe_cache_size", moe_cache_size), ("moe_cache_host_size", moe_cache_host_size)):
+        if not isinstance(size, (int, np.integer)) or not 0 <= int(size) <= ctypes.c_size_t(-1).value:
+            raise ValueError(f"{name} must be a nonnegative byte count that fits size_t")
+    if moe_cache_host_size and not moe_cache_size:
+        raise ValueError("moe_cache_host_size requires moe_cache_size > 0")
+
+
 def _validate_type_act(value: Optional[int]) -> Optional[int]:
     """Validate the requested activation type before loading a model."""
     if value is None:
@@ -384,6 +393,7 @@ class Llama:
         n_outputs_max_per_seq: int = 1,
         moe_cache_size: int = 0,
         moe_cache_cpu_share: float = 0.0,
+        moe_cache_host_size: int = 0,
         kv_offload_dir: Optional[Union[str, os.PathLike[str]]] = None,
         n_threads: Optional[int] = None,
         n_threads_batch: Optional[int] = None,
@@ -543,6 +553,9 @@ class Llama:
             moe_cache_cpu_share: Share of MoE cache misses computed on CPU instead
                 of uploaded to GPU, from 0 to 1. Used with moe_cache_size; 0 uploads
                 all misses. Experimental.
+            moe_cache_host_size: Host RAM budget in bytes for caching file-backed
+                MoE experts between the model files and the device cache. Requires
+                a positive moe_cache_size. Zero disables the host tier. Experimental.
             kv_offload_dir: Directory for a temporary memory-mapped K/V file on
                 supported sparse attention models (Linux and macOS only).
                 None or an empty string disables offloading. Experimental.
@@ -601,8 +614,7 @@ class Llama:
                 "Llama(mul_mat_q=...) is unsupported. The backend selects matrix multiplication kernels."
             )
         type_act = _validate_type_act(type_act)
-        if moe_cache_size < 0:
-            raise ValueError("moe_cache_size must be nonnegative")
+        _validate_moe_cache_sizes(moe_cache_size, moe_cache_host_size)
         if not 0.0 <= moe_cache_cpu_share <= 1.0:
             raise ValueError("moe_cache_cpu_share must be between 0 and 1")
         kv_dir = os.fsencode(kv_offload_dir) if kv_offload_dir is not None else None
@@ -842,6 +854,7 @@ class Llama:
         self.context_params = llama_cpp_lib.llama_context_default_params()
         self.context_params.moe_cache_size = moe_cache_size
         self.context_params.moe_cache_cpu_share = moe_cache_cpu_share
+        self.context_params.moe_cache_host_size = moe_cache_host_size
         self.context_params.kv_offload_dir = kv_dir or None
         self.context_params.n_ctx = n_ctx
         self.context_params.n_batch = self.n_batch
@@ -4722,6 +4735,7 @@ prompt: The prompt to generate text from.
             n_outputs_max_per_seq=self.context_params.n_outputs_max_per_seq,
             moe_cache_size=self.context_params.moe_cache_size,
             moe_cache_cpu_share=self.context_params.moe_cache_cpu_share,
+            moe_cache_host_size=self.context_params.moe_cache_host_size,
             kv_offload_dir=os.fsdecode(kv_dir) if kv_dir else None,
             n_threads=self.context_params.n_threads,
             n_threads_batch=self.context_params.n_threads_batch,
