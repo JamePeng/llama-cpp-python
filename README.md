@@ -1150,9 +1150,9 @@ use the completed prefill and stop proposals before negative media ledger IDs.
 DFlash-family engines use captured target features and skip multi-row media
 batches pinned to a single position.
 
-Eagle3, draft-simple, and the other n-gram variants appear in
-`SpeculativeType` for `llama.cpp` API compatibility but do not yet have Python
-engines.
+EAGLE3 and DFly2 are **unsupported in Python**. `SpecConfig.validate()`
+raises `NotImplementedError` for either mode even with a draft model.
+`draft-simple` and the remaining n-gram variants also lack Python engines.
 
 See the [speculative decoding guide](docs/wiki/modules/LlamaSpeculative.md)
 for configuration fields, engine lifecycle and benchmark results.
