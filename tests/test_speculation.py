@@ -1,4 +1,5 @@
 import os
+import pickle
 from contextlib import closing, contextmanager, nullcontext
 import builtins
 import ctypes
@@ -114,9 +115,8 @@ def test_ngram_map_lifecycle_and_acceptance_feedback():
     assert draft.tolist() == [7]
 
 
-def test_spec_config_requires_draft_model_for_external_architectures():
+def test_spec_config_draft_support_and_serialization():
     for spec_type in (
-        SpeculativeType.DRAFT_EAGLE3,
         SpeculativeType.DRAFT_DFLASH,
         SpeculativeType.DRAFT_DSPARK,
         SpeculativeType.DRAFT_DFLASH2,
@@ -124,6 +124,26 @@ def test_spec_config_requires_draft_model_for_external_architectures():
     ):
         with pytest.raises(ValueError, match="draft_model_path"):
             SpecConfig(spec_type=spec_type).validate()
+
+    # Saved configurations should survive changes to the native enum order.
+    saved = pickle.dumps(SpecConfig(spec_type=SpeculativeType.DRAFT_DFLASH))
+    assert b"DRAFT_DFLASH" in saved
+    assert pickle.loads(saved).spec_type is SpeculativeType.DRAFT_DFLASH
+
+    for kind, aliases, message in (
+        (SpeculativeType.DRAFT_EAGLE3, ("draft-eagle3", "EAGLE3"), "EAGLE3.*not supported"),
+        (SpeculativeType.DRAFT_DFLY, ("draft-dfly", "dfly", "DFly2", "draft_dfly2"),
+         "DFly2.*not supported.*llama_dfly_draft"),
+    ):
+        assert kind.is_draft() and not kind.is_dflash_family()
+        assert kind.to_str() == aliases[0]
+        assert all(SpeculativeType.from_str(name) is kind for name in aliases)
+        for path in (None, "draft.gguf"):
+            with pytest.raises(NotImplementedError, match=message):
+                SpecConfig(spec_type=kind, draft_model_path=path).validate()
+        with pytest.raises(NotImplementedError, match=message):
+            create_native_spec_engine(SpecConfig(spec_type=kind), target_model=None,
+                                      target_context=None, model_params=None, context_params=None)
 
 
 def test_native_factory_routes_dflash_family_to_shared_engine(monkeypatch):

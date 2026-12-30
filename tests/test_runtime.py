@@ -59,6 +59,7 @@ def _required_model_path(variable):
 def test_native_context_parameter_layouts():
     """Compare ctypes layouts and enum values with the checked-out vendor sources."""
     from llama_cpp import _ggml, mtmd_cpp
+    from llama_cpp.llama_speculative import SpeculativeType
 
     vendor = Path(__file__).resolve().parents[1] / "vendor/llama.cpp"
     modules = {"ggml": _ggml, "llama": llama_cpp, "mtmd": mtmd_cpp}
@@ -81,6 +82,7 @@ def test_native_context_parameter_layouts():
         ("ggml/include/ggml-backend.h", "ggml_backend_dev_type", _ggml.GGMLBackendDevType),
         ("ggml/include/ggml-backend.h", "ggml_backend_meta_split_axis", _ggml.GGMLBackendMetaSplitAxis),
         ("include/llama.h", "llama_ftype", llama_cpp.llama_ftype),
+        ("common/common.h", "common_speculative_type", SpeculativeType),
         ("tools/mtmd/mtmd.h", "mtmd_gen_audio_type", mtmd_cpp.mtmd_gen_audio_type),
         ("tools/mtmd/mtmd.h", "mtmd_video_template", mtmd_cpp.mtmd_video_template),
         ("tools/mtmd/mtmd-helper.h", "mtmd_helper_media_type", mtmd_cpp.mtmd_helper_media_type),
@@ -90,7 +92,7 @@ def test_native_context_parameter_layouts():
         for entry in filter(None, map(str.strip, body.split(","))):
             key, explicit, number = entry.partition("=")
             value = int(number, 0) if explicit else value + 1
-            expected[key.strip()] = value
+            expected[key.strip().removeprefix("COMMON_SPECULATIVE_TYPE_")] = value
         assert enum_type.__members__ == expected, name
 
     # ggml_context is opaque in ggml.h. Its layout lives in ggml.c.
