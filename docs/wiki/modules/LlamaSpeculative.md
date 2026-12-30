@@ -2,7 +2,7 @@
 title: Llama Speculative Decoding
 module_name: llama_cpp.llama_speculative
 source_file: llama_cpp/llama_speculative.py
-last_updated: 2026-12-28
+last_updated: 2026-12-31
 version_target: "latest"
 ---
 
@@ -28,6 +28,9 @@ Choose by the files you have. Pass **one** configuration to
 | [DFlash family, automatic detection](#dflash-dflash2-and-dspark-engine) | `DRAFT_DFLASH` | Matching draft GGUF |
 | [Require a specific head](#variant-detection-and-execution) | `DRAFT_DFLASH2`, `DRAFT_DSPARK` or `DRAFT_LILICORR` | Matching draft GGUF |
 | [Repetitive text or code](#n-gram-map-engines) | `NGRAM_MAP_K` or `NGRAM_MAP_K4V` | None |
+
+[EAGLE3 and DFly2](#speculativetype) are **unsupported in Python**.
+`SpecConfig.validate()` rejects both before model loading.
 
 **Using images?** Start with [Qwen MTP](../examples/vision/vision-qwen.md#mtp-image-chat)
 or [Inkling 2 Mini with DFlash2 or DSpark](../examples/vision/vision-inkling2.md).
@@ -271,15 +274,36 @@ slots and the draft can follow its rollback. Otherwise generation raises
 
 ## `SpeculativeType`
 
-`SpecConfig.spec_type` expects a `SpeculativeType` enum member. Convert
-string input with `SpeculativeType.from_str("mtp")`, which returns
-`SpeculativeType.DRAFT_MTP`. Unknown names raise `ValueError`.
-Save `spec_type.to_str()` (for example, `"draft-mtp"`) instead of a numeric ID.
+**Use enum members in Python and string aliases in configuration files.**
+`SpeculativeType` follows [`common_speculative_type`](../../../vendor/llama.cpp/common/common.h).
+Numeric IDs can change when llama.cpp inserts a mode.
+
+| Task | Example |
+| --- | --- |
+| Select a mode | `config = SpecConfig(spec_type=SpeculativeType.DRAFT_DFLASH)` |
+| Parse an alias | `SpeculativeType.from_str("dflash")` returns `SpeculativeType.DRAFT_DFLASH`. Unknown names raise `ValueError`. |
+| Save the canonical name | `config.spec_type.to_str()` returns `"draft-dflash"` for this mode. |
+
+> **Upgrading to 0.4.13** — Inserting `DRAFT_DFLY` shifted the previous
+> IDs 4–12 up by one. For example, ID 5 now selects DFlash instead of DSpark.
+> Old numeric settings and pickles can silently select a different engine.
+> Before upgrading, use the original version to export each mode with
+> `spec_type.to_str()`. Rebuild the configuration with `SpeculativeType.from_str()`
+> and recreate any saved `Llama` objects. New pickles store the enum member name.
 
 `is_draft()`, `is_ngram()` and `is_dflash_family()` classify an enum value.
 `is_dflash()` matches only `DRAFT_DFLASH`. Family membership does not
-guarantee implementation. `DRAFT_SIMPLE`, `DRAFT_EAGLE3`, `NGRAM_SIMPLE`,
-`NGRAM_MOD` and `NGRAM_CACHE` have no Python engine. `COUNT` is a sentinel.
+guarantee engine support.
+
+| Unsupported draft mode | Canonical name | Other accepted aliases | Missing implementation |
+| --- | --- | --- | --- |
+| `DRAFT_EAGLE3` | `draft-eagle3` | `eagle3` | EAGLE3 engine |
+| `DRAFT_DFLY` | `draft-dfly` | `dfly`, `dfly2`, `draft-dfly2` | [C++ bridge](LlamaCppBindings.md#dfly2-bridge-todo) and HY4 Flash DFly2 engine |
+
+Both modes return `True` from `is_draft()` and `False` from `is_dflash_family()`.
+Use `is_eagle3()` or `is_dfly()` to distinguish them. `DRAFT_SIMPLE`,
+`NGRAM_SIMPLE`, `NGRAM_MOD` and `NGRAM_CACHE` also lack Python engines.
+`COUNT` is a sentinel.
 
 ## `SpecConfig`
 
@@ -324,9 +348,9 @@ available native rollback slots. N-grams use `ngram_size_m` for length.
 | `config.max_draft_tokens()` | Configured proposal limit as an integer, excluding the anchor. Runtime limits may reduce it. |
 | `config.resolved_draft_n_gpu_layers()` | Native integer for draft offload. Maps `"auto"` to `-1` and `"all"` to `-2`. |
 
-Validation does not open the GGUF or check model compatibility. For
-example, `DRAFT_EAGLE3` with a path passes configuration validation but
-the native engine factory raises `NotImplementedError`.
+Validation does not open the GGUF or check model compatibility.
+For EAGLE3 and DFly2, both `validate()` and `create_native_spec_engine()`
+raise `NotImplementedError` even when `draft_model_path` is set.
 
 ### Common draft settings
 
@@ -862,9 +886,10 @@ the target model.
 | External draft GGUF | Set `draft_model_path` on the corresponding MTP or DFlash-family `SpecConfig`. |
 
 The [server option](#server-configuration) `--draft_model ngram-map-k`
-selects an algorithm and remains available. Older pickles with
-`draft_model=None` still load. If a pickle contains a callback, recreate
-the model with the new interface and save it again.
+selects an algorithm and remains available. The loader accepts the legacy
+`draft_model=None` field. If a pickle contains a callback, recreate the model
+with the new interface and save it again. For saved `SpecConfig` instances,
+see the [0.4.13 enum migration](#speculativetype).
 
 ## Related Links
 
