@@ -2,7 +2,7 @@
 title: MTMD ctypes Bindings
 module_name: llama_cpp.mtmd_cpp
 source_file: llama_cpp/mtmd_cpp.py
-last_updated: 2026-12-19
+last_updated: 2026-12-31
 version_target: "latest"
 ---
 
@@ -197,3 +197,37 @@ your Python checkout. The layouts of `mtmd_helper_video_stream_info`,
 `mtmd_helper_video_init_params` and `mtmd_helper_init_opt` must match even
 when you use the default settings. The native helpers pass structures by
 value, so a size mismatch can corrupt memory even when every symbol resolves.
+
+### Position types
+
+The exposed `mtmd_pos_type` enum mirrors an internal definition in
+[`mtmd.cpp`](../../../vendor/llama.cpp/tools/mtmd/mtmd.cpp). It includes
+`MTMD_POS_TYPE_SENSENOVA_U1 = 3`, `MTMD_POS_TYPE_CANVAS = 4`, and
+`MTMD_POS_TYPE_COUNT = 5`. These constants do not add a public position-type
+query or establish high-level support for a model on their own.
+
+## APIs requiring a C++ bridge
+
+These MTMD functions use C++ containers and have no direct ctypes binding.
+A bridge must manage container lifetimes in C++ and pass data through the C
+ABI with explicit lengths and capacities. See also the
+[llama.cpp and GGML bridge TODOs](LlamaCppBindings.md#apis-requiring-a-c-bridge).
+
+### Memory usage
+
+[`mtmd.h`](../../../vendor/llama.cpp/tools/mtmd/mtmd.h) marks this C++ query
+as unstable. The native model fitting code uses it to estimate memory needs.
+
+- [ ] `mtmd_get_memory_usage(mmproj_fname, ctx_params)` — Flatten the
+  `std::map<ggml_backend_dev_t, size_t>` in `mtmd_memory_usage` into device
+  and byte-count pairs. Preserve `image_max_tokens` and `use_non_causal`.
+
+### Internal debug APIs
+
+[`mtmd-debug.h`](../../../vendor/llama.cpp/tools/mtmd/debug/mtmd-debug.h) declares these
+helpers for debugging only. Their availability can vary by build.
+
+- [ ] `mtmd_debug_encode_image(ctx, image)` — Rebuild the `std::vector<std::vector<float>>` from preprocessed image rows and their dimensions.
+- [ ] `mtmd_debug_encode_audio(ctx, input)` — Build a `std::vector<float>` from preprocessed audio values.
+- [ ] `mtmd_debug_preprocess_image(ctx, rgb_values, nx, ny)` — Build a `std::vector<uint8_t>` from RGB bytes and pass the image dimensions.
+- [ ] `mtmd_debug_preprocess_audio(ctx, pcm_samples)` — Build a `std::vector<float>` from raw PCM samples.

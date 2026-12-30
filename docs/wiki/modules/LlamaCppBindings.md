@@ -2,7 +2,7 @@
 title: llama.cpp ctypes Bindings
 module_name: llama_cpp.llama_cpp
 source_file: llama_cpp/llama_cpp.py
-last_updated: 2026-12-25
+last_updated: 2026-12-31
 version_target: "latest"
 ---
 
@@ -31,7 +31,8 @@ For the native declarations against which these bindings are maintained, refer
 to the headers under [`vendor/llama.cpp`](../../../vendor/llama.cpp). General
 application usage is documented in [Llama](../core/Llama.md).
 For managed internal batch builders and their native conversion paths, see
-[Llama Batch](LlamaBatch.md).
+[Llama Batch](LlamaBatch.md). See the [C++ bridge TODO list](#apis-requiring-a-c-bridge)
+for native APIs that ctypes cannot call directly.
 
 ## Native 1.0 API compatibility
 
@@ -344,20 +345,51 @@ A missing public C export prevents import and requires matching native libraries
 
 ## APIs requiring a C++ bridge
 
-Direct ctypes bindings omit `llama_arch_all`, `llama_arch_from_string`,
-`llama_arch_kv_name`, `llama_get_memory_breakdown`, `llama_memory_get_tensors`,
-and `llama_memory_get_buffers`. Their signatures
-use `std::string`, `std::vector`, or `std::map`; exported symbols alone do not
-make those types safe to pass through ctypes. They require a C++ bridge that
-exposes C-compatible arguments, results, and ownership.
+These TODOs cover unbound `LLAMA_API` and `GGML_API` functions whose
+signatures expose C++ strings or containers. For multimodal APIs, see
+the [MTMD bridge TODOs](MTMDCppBindings.md#apis-requiring-a-c-bridge).
 
-MTMD has the same limitation for `mtmd_get_memory_usage()`: its C++ result
-contains a `std::map`, so it requires a bridge rather than a direct ctypes
-binding. The public C functions in `mtmd.h` and `mtmd-helper.h` are bound in
-[`mtmd_cpp.py`](../../../llama_cpp/mtmd_cpp.py).
+Resolving a symbol does not let ctypes construct or destroy C++ containers.
+Keep those objects in C++ and expose a C ABI with explicit lengths, buffer
+capacities and ownership. Copying a pointer into an output array leaves
+ownership of the underlying tensor or buffer with the native object.
 
-The exposed `mtmd_pos_type` enum mirrors an internal definition in
-[`mtmd.cpp`](../../../vendor/llama.cpp/tools/mtmd/mtmd.cpp). It includes
-`MTMD_POS_TYPE_SENSENOVA_U1 = 3`, `MTMD_POS_TYPE_CANVAS = 4`, and
-`MTMD_POS_TYPE_COUNT = 5`. These constants do not add a public position-type
-query or establish high-level support for a model on their own.
+### llama-ext queries
+
+[`llama-ext.h`](../../../vendor/llama.cpp/src/llama-ext.h) declares these staging APIs.
+
+**Architecture and decision heads**
+
+- [ ] `llama_arch_all()` — Copy the `std::vector<llm_arch>` into an array of architecture IDs.
+- [ ] `llama_arch_from_string(name)` — Convert the input bytes to a `std::string` and return the architecture ID.
+- [ ] `llama_arch_kv_name(arch, key)` — Copy the returned `std::string` into a caller-owned buffer.
+- [ ] `llama_model_decision_calibration(model, name)` — Copy the `std::vector<float>` of raw/calibrated pairs. A missing table returns zero pairs.
+
+**Memory and quantization**
+
+- [ ] `llama_get_memory_breakdown(ctx)` — Flatten the `llama_memory_breakdown` map into rows keyed by buffer type, with model, context and compute bytes.
+- [ ] `llama_memory_get_tensors(mem)` — Copy the `std::vector<ggml_tensor *>` into an array of borrowed tensor pointers.
+- [ ] `llama_memory_get_buffers(mem)` — Copy the `std::vector<ggml_backend_buffer_t>` of buffers touched by a state write. Empty caches return zero buffers.
+- [ ] `llama_quant_get_tensors(model, name)` — Return all matching pointers from the `std::vector<ggml_tensor *>`, including tied weights. Upstream plans to remove this helper during the quantization refactor.
+
+### DFly2 bridge TODO
+
+[`llama-ext.h`](../../../vendor/llama.cpp/src/llama-ext.h) declares the HY4 Flash
+drafting API in C++:
+
+```cpp
+LLAMA_API bool llama_dfly_draft(llama_context * ctx, std::vector<llama_dfly_request> & requests, int32_t n_draft);
+```
+
+- [ ] `llama_dfly_draft(ctx, requests, n_draft)` — Accept `seq_id`, `anchor`
+  and `pos` per sequence. Copy each request's token and confidence vectors
+  into caller-owned buffers with per-sequence counts.
+
+Python recognizes [`draft-dfly`](LlamaSpeculative.md#speculativetype) for
+configuration only. The bridge and DFly2 engine are pending.
+
+### Internal GGUF writer
+
+This helper is declared in [`ggml-impl.h`](../../../vendor/llama.cpp/ggml/src/ggml-impl.h).
+
+- [ ] `gguf_write_to_buf(ctx, buf, only_meta)` — Copy the serialized `std::vector<int8_t>` into a byte buffer and report its length. Preserve metadata-only mode.
