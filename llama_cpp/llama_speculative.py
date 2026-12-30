@@ -81,28 +81,38 @@ def _speculative_generation_timing_stats(
     }
 
 
-# Base on llama.cpp/common/common.h  enum common_speculative_type
 class SpeculativeType(enum.IntEnum):
+    """Mirror common_speculative_type in llama.cpp/common/common.h.
+
+    Use named members in Python and to_str()/from_str() for configuration.
+    Numeric values can change when llama.cpp adds a mode.
+    """
+
     # no spec
     NONE          = 0   # no speculative decoding
 
     # draft-family (model-based)
     DRAFT_SIMPLE  = 1   # standalone draft model speculative decoding
-    DRAFT_EAGLE3  = 2   # Eagle3 speculative decoding
+    DRAFT_EAGLE3  = 2   # EAGLE3, unsupported in Python
     DRAFT_MTP     = 3   # Multi-token prediction
-    DRAFT_DFLASH  = 4   # DFlash speculative decoding
-    DRAFT_DSPARK  = 5   # DSpark speculative decoding
-    DRAFT_DFLASH2 = 6   # DFlash2 selector lattice
-    DRAFT_LILICORR = 7  # LiliCorr scorer lattice
+    DRAFT_DFLY    = 4   # HY4 Flash DFly2, unsupported in Python
+    DRAFT_DFLASH  = 5   # DFlash speculative decoding
+    DRAFT_DSPARK  = 6   # DSpark speculative decoding
+    DRAFT_DFLASH2 = 7   # DFlash2 selector lattice
+    DRAFT_LILICORR = 8  # LiliCorr scorer lattice
 
     # ngram-family (statistical)
-    NGRAM_SIMPLE  = 8   # simple self-speculative decoding based on n-grams
-    NGRAM_MAP_K   = 9   # self-speculative decoding with n-gram keys only
-    NGRAM_MAP_K4V = 10  # self-speculative decoding with n-gram keys and 4 m-gram values
-    NGRAM_MOD     = 11  # self-speculative decoding with n-gram mod
-    NGRAM_CACHE   = 12  # self-speculative decoding with 3-level n-gram cache
+    NGRAM_SIMPLE  = 9   # simple self-speculative decoding based on n-grams
+    NGRAM_MAP_K   = 10  # self-speculative decoding with n-gram keys only
+    NGRAM_MAP_K4V = 11  # self-speculative decoding with n-gram keys and 4 m-gram values
+    NGRAM_MOD     = 12  # self-speculative decoding with n-gram mod
+    NGRAM_CACHE   = 13  # self-speculative decoding with 3-level n-gram cache
 
-    COUNT         = 13  # number of speculative types, not selectable
+    COUNT         = 14  # number of speculative types, not selectable
+
+    def __reduce_ex__(self, protocol: int):
+        # Pickle by member name across upstream renumberings (including Python 3.9).
+        return getattr, (type(self), self.name)
 
     # helper methods
     def is_draft(self) -> bool:
@@ -122,6 +132,7 @@ class SpeculativeType(enum.IntEnum):
             SpeculativeType.DRAFT_SIMPLE,
             SpeculativeType.DRAFT_EAGLE3,
             SpeculativeType.DRAFT_MTP,
+            SpeculativeType.DRAFT_DFLY,
             SpeculativeType.DRAFT_DFLASH,
             SpeculativeType.DRAFT_DSPARK,
             SpeculativeType.DRAFT_DFLASH2,
@@ -149,6 +160,9 @@ class SpeculativeType(enum.IntEnum):
 
     def is_mtp(self) -> bool:
         return self == SpeculativeType.DRAFT_MTP
+
+    def is_dfly(self) -> bool:
+        return self == SpeculativeType.DRAFT_DFLY
 
     def is_dflash(self) -> bool:
         return self == SpeculativeType.DRAFT_DFLASH
@@ -180,6 +194,7 @@ class SpeculativeType(enum.IntEnum):
             SpeculativeType.DRAFT_SIMPLE: "draft-simple",
             SpeculativeType.DRAFT_EAGLE3: "draft-eagle3",
             SpeculativeType.DRAFT_MTP: "draft-mtp",
+            SpeculativeType.DRAFT_DFLY: "draft-dfly",
             SpeculativeType.DRAFT_DFLASH: "draft-dflash",
             SpeculativeType.DRAFT_DSPARK: "draft-dspark",
             SpeculativeType.DRAFT_DFLASH2: "draft-dflash2",
@@ -206,6 +221,11 @@ class SpeculativeType(enum.IntEnum):
             # MTP
             "mtp": cls.DRAFT_MTP,
             "draft-mtp": cls.DRAFT_MTP,
+            # HY4 Flash DFly2
+            "dfly": cls.DRAFT_DFLY,
+            "draft-dfly": cls.DRAFT_DFLY,
+            "dfly2": cls.DRAFT_DFLY,
+            "draft-dfly2": cls.DRAFT_DFLY,
             # DFLASH
             "dflash": cls.DRAFT_DFLASH,
             "draft-dflash": cls.DRAFT_DFLASH,
@@ -322,24 +342,31 @@ class SpecConfig:
             return 8
         return 0
 
-    def validate(self) -> None:
-        if self.spec_type.is_none():
-            return
-        supported = {
-            SpeculativeType.DRAFT_EAGLE3,
-            SpeculativeType.DRAFT_MTP,
-            SpeculativeType.DRAFT_DFLASH,
-            SpeculativeType.DRAFT_DSPARK,
-            SpeculativeType.DRAFT_DFLASH2,
-            SpeculativeType.DRAFT_LILICORR,
-            SpeculativeType.NGRAM_MAP_K,
-            SpeculativeType.NGRAM_MAP_K4V,
-        }
-        if self.spec_type not in supported:
+    def _check_engine_support(self) -> None:
+        if self.spec_type.is_eagle3():
+            raise NotImplementedError(
+                "SpecConfig: draft-eagle3 (EAGLE3) is not supported in Python."
+            )
+        if self.spec_type.is_dfly():
+            raise NotImplementedError(
+                "SpecConfig: draft-dfly (HY4 Flash DFly2) is not supported in Python. "
+                "It requires a C++ bridge for llama_dfly_draft and a DFly2 engine."
+            )
+        if not (
+            self.spec_type.is_mtp()
+            or self.spec_type.is_dflash_family()
+            or self.spec_type in (SpeculativeType.NGRAM_MAP_K, SpeculativeType.NGRAM_MAP_K4V)
+        ):
             raise NotImplementedError(
                 f"SpecConfig: speculative type {self.spec_type} "
                 "is not implemented"
             )
+
+    def validate(self) -> None:
+        """Reject unsupported engines before checking draft files or parameters."""
+        if self.spec_type.is_none():
+            return
+        self._check_engine_support()
 
         # common draft validation
         if self.draft_model_shards and not self.draft_model_path:
@@ -384,13 +411,7 @@ class SpecConfig:
                     "SpecConfig: ngram_min_hits must be greater than zero"
                 )
 
-        if self.spec_type in {
-            SpeculativeType.DRAFT_EAGLE3,
-            SpeculativeType.DRAFT_DFLASH,
-            SpeculativeType.DRAFT_DSPARK,
-            SpeculativeType.DRAFT_DFLASH2,
-            SpeculativeType.DRAFT_LILICORR,
-        } and not self.draft_model_path:
+        if self.spec_type.is_dflash_family() and not self.draft_model_path:
             raise ValueError(
                 f"SpecConfig: {self.spec_type} requires draft_model_path"
             )
@@ -3215,4 +3236,5 @@ def create_native_spec_engine(
             context_params=context_params,
             verbose=verbose,
         )
+    config._check_engine_support()
     raise NotImplementedError(f"Native engine {config.spec_type} is not implemented")
