@@ -1748,7 +1748,11 @@ llm = Llama(
 
 Some model chat templates expose optional Jinja variables such as `enable_thinking`, `add_vision_id`, or model-specific media token switches. Further details can be obtained by analyzing the chat templates provided in `chat_template.jinja` or `tokenizer_config.json` for each model.
 
-You can pass those values through `chat_handler_kwargs["extra_template_arguments"]`:
+For one text or MTMD chat request, pass `chat_template_kwargs={"enable_thinking": True}`
+to `create_chat_completion()` when the template supports it. See
+[per-request template variables](docs/wiki/core/Llama.md#per-request-template-variables).
+
+For MTMD handler defaults, use `chat_handler_kwargs["extra_template_arguments"]`.
 
 ```python
 from llama_cpp import Llama
