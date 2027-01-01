@@ -52,10 +52,16 @@ from llama_cpp.llama_chat_format import (
     _convert_completion_to_chat_function,
     _grammar_for_response_format,
     _chat_completion_options,
+    _reasoning_parser,
+    _validate_chat_template_kwargs,
     _split_assistant_prefill,
     ImmutableSandboxedEnvironment,
     Jinja2ChatFormatter,
 )
+
+# Mirror MTMD_HELPER_MAX_IMAGE_PIXELS in tools/mtmd/mtmd-helper.cpp.
+_MTMD_MAX_IMAGE_PIXELS = 64 * 1024 * 1024
+
 
 @dataclass(frozen=True)
 class MTMDEncodedChunk:
@@ -737,6 +743,11 @@ class MTMDBaseHandler:
                 f"{self.log_prefix}(_create_bitmap_from_bytes): Failed to load media from bytes "
                 "(unsupported media format, corrupted data, or missing helper support)."
             )
+            if self.is_support_vision or self.is_support_video:
+                message += (
+                    " Check the source dimensions. The MTMD helper accepts at most "
+                    f"{_MTMD_MAX_IMAGE_PIXELS:,} pixels per image or video frame."
+                )
             if self.is_support_vision:
                 message += " For images, try JPEG, PNG, GIF, BMP, TGA or binary PPM/PGM. WebP requires a video decoder."
             raise ValueError(message)
@@ -917,6 +928,14 @@ class MTMDBaseHandler:
 
         import io
         image = Image.open(io.BytesIO(image_bytes))
+        # Check the header before Pillow expands pixels for compositing or JPEG encoding.
+        width, height = image.size
+        if width * height > _MTMD_MAX_IMAGE_PIXELS:
+            image.close()
+            raise ValueError(
+                f"Image dimensions {width} x {height} exceed the MTMD limit of "
+                f"{_MTMD_MAX_IMAGE_PIXELS:,} pixels. Resize the source image."
+            )
 
         # 4. Handle transparency (RGBA, LA, P with transparency, etc.)
         if image.mode in ("RGBA", "LA", "PA") or (image.mode == "P" and "transparency" in image.info):
@@ -2090,6 +2109,7 @@ class MTMDChatHandler(MTMDBaseHandler):
         tools: Optional[List[llama_types.ChatCompletionTool]] = None,
         tool_choice: Optional[llama_types.ChatCompletionToolChoiceOption] = None,
         add_generation_prompt: bool = True,
+        chat_template_kwargs: Optional[Dict[str, Any]] = None,
     ) -> str:
         """
         Render the chat template into plain prompt text.
@@ -2097,6 +2117,10 @@ class MTMDChatHandler(MTMDBaseHandler):
         This stage only renders the Jinja template. It does not normalize media
         placeholders or replace media URLs with the MTMD runtime marker.
         """
+        _validate_chat_template_kwargs(chat_template_kwargs)
+        options = getattr(self, "extra_template_arguments", {})
+        if chat_template_kwargs:
+            options = {**options, **chat_template_kwargs}
         return self.chat_template.render(
             messages=messages,
             add_generation_prompt=add_generation_prompt,
@@ -2106,7 +2130,7 @@ class MTMDChatHandler(MTMDBaseHandler):
             function_call=function_call,
             tools=tools,
             tool_choice=tool_choice,
-            **getattr(self, "extra_template_arguments", {}),
+            **options,
         )
 
     def _replace_media_placeholders(
@@ -2177,6 +2201,7 @@ class MTMDChatHandler(MTMDBaseHandler):
         tools: Optional[List[llama_types.ChatCompletionTool]] = None,
         tool_choice: Optional[llama_types.ChatCompletionToolChoiceOption] = None,
         add_generation_prompt: bool = True,
+        chat_template_kwargs: Optional[Dict[str, Any]] = None,
     ) -> str:
         """
         Render chat messages and normalize rendered media placeholders into MTMD markers.
@@ -2188,6 +2213,7 @@ class MTMDChatHandler(MTMDBaseHandler):
             tools=tools,
             tool_choice=tool_choice,
             add_generation_prompt=add_generation_prompt,
+            chat_template_kwargs=chat_template_kwargs,
         )
 
         return self._replace_media_placeholders(
@@ -2332,6 +2358,7 @@ class MTMDChatHandler(MTMDBaseHandler):
         tool_choice: Optional[llama_types.ChatCompletionToolChoiceOption] = None,
         add_generation_prompt: bool = True,
         assistant_prefix: str = "",
+        chat_template_kwargs: Optional[Dict[str, Any]] = None,
     ) -> Tuple[List[int], List[tuple], Any, List[Any]]:
         """
         Render prepared messages and tokenize their ordered media into native chunks.
@@ -2353,6 +2380,7 @@ class MTMDChatHandler(MTMDBaseHandler):
             tools=tools,
             tool_choice=tool_choice,
             add_generation_prompt=add_generation_prompt,
+            chat_template_kwargs=chat_template_kwargs,
         )
         text += assistant_prefix
 
@@ -2545,6 +2573,8 @@ class MTMDChatHandler(MTMDBaseHandler):
         reasoning_budget_message: Optional[str] = None,
         reasoning_start_in_prompt: bool = False,
         reasoning_start_max_tokens: Optional[int] = 32,
+        chat_template_kwargs: Optional[Dict[str, Any]] = None,
+        reasoning_format: llama_types.ChatReasoningFormat = "auto",
         **kwargs,  # type: ignore
     ) -> Union[
         llama_types.CreateChatCompletionResponse,
@@ -2577,6 +2607,7 @@ class MTMDChatHandler(MTMDBaseHandler):
             tool_choice=tool_choice,
             add_generation_prompt=add_generation_prompt,
             assistant_prefix=assistant_prefix,
+            chat_template_kwargs=chat_template_kwargs,
         )
 
         prefill_started = False
@@ -2906,6 +2937,12 @@ class MTMDChatHandler(MTMDBaseHandler):
                     print(str(e), file=sys.stderr)
                 grammar = llama_grammar.LlamaGrammar.from_string(llama_grammar.JSON_GBNF)
 
+        reasoning = None
+        if (reasoning_format != "auto" and tool is None
+                and not assistant_prefill and not self._uses_qwen3_asr_output):
+            reasoning = _reasoning_parser(
+                reasoning_format, reasoning_start, reasoning_end, reasoning_start_in_prompt, stream
+            )
         completion_or_chunks = llama.create_completion(
             **completion_options,
             prompt=prompt,
@@ -2953,7 +2990,7 @@ class MTMDChatHandler(MTMDBaseHandler):
             return _convert_completion_to_chat_function(
                 tool_name, completion_or_chunks, stream
             )
-        result = _convert_completion_to_chat(completion_or_chunks, stream=stream)
+        result = _convert_completion_to_chat(completion_or_chunks, stream=stream, reasoning=reasoning)
         if self._uses_qwen3_asr_output:
             if stream:
                 return _split_qwen3_asr_chunks(cast(Iterator[llama_types.ChatCompletionChunk], result))
