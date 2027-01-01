@@ -7,7 +7,7 @@ source_files:
   - llama_cpp/server/model.py
   - llama_cpp/server/types.py
   - llama_cpp/server/app.py
-last_updated: 2026-12-28
+last_updated: 2027-01-01
 version_target: "latest"
 ---
 
@@ -171,6 +171,8 @@ are absent from the HTTP schema and can be silently ignored.
 
 | Request | Current behavior |
 | --- | --- |
+| `/v1/chat/completions` | Send [Jinja variables](../core/Llama.md#per-request-template-variables) as `"chat_template_kwargs": {"enable_thinking": true}`. Overriding reserved inputs such as `messages` or `tools` in this object returns HTTP 422. |
+| [Reasoning output](../core/Llama.md#reasoning-output) | Set `"reasoning_format": "deepseek"` at the top level to separate the first reasoning block. Set `"reasoning_start_in_prompt": true` only for an open prompt block. Override the tags with `reasoning_start` and `reasoning_end`. |
 | `/v1/completions` | Send one prompt as a string or a single-item list. Remove `best_of`. Multiple prompts or any `best_of` field return HTTP 422. |
 | Both completion endpoints | Omit `n` or use `1`. For multiple replies, send separate requests. |
 | Token bias | Use `"logit_bias": {"123": -2.5}` for a decimal token ID. With `"logit_bias_type": "tokens"`, keys are text and the bias applies to every token that text produces. |

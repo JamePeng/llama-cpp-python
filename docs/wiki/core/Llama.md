@@ -3,7 +3,7 @@ title: Llama Class
 module_name: llama_cpp.llama
 source_file: llama_cpp/llama.py
 class_name: Llama
-last_updated: 2026-12-28
+last_updated: 2027-01-01
 version_target: "latest"
 ---
 
@@ -593,6 +593,61 @@ response = model.create_chat_completion(
 print(response["choices"][0]["message"]["content"])
 ```
 
+#### Per-request template variables
+
+Pass `chat_template_kwargs` to `create_chat_completion()` to set Jinja
+variables for one request. Choose keys and values the template reads, such as
+`{"enable_thinking": True}` or `{"reasoning_effort": "high"}`.
+Keep `messages`, `tools` and `add_generation_prompt` outside this dictionary.
+Template flags affect the prompt. Use `reasoning_budget` to limit generation
+and `reasoning_format` to choose how the reply is returned.
+
+#### Reasoning output
+
+The standard text and [MTMD chat](../modules/LlamaMultimodal.md#template-selection-and-media-injection)
+handlers and the [chat endpoint](../features/multi-model.md#request-options-and-upgrades)
+accept these `reasoning_format` values.
+
+| Value | Non-streaming `message` | Streaming `delta` |
+| --- | --- | --- |
+| `"auto"` (default) | Keep the existing template behavior | Same |
+| `"none"` | Keep the generated text in `content` | Same |
+| `"deepseek"` | Split the first tagged block into `reasoning_content` | Same |
+| `"deepseek-legacy"` | Split the first tagged block | Keep the generated text in `content` |
+
+The format names follow llama.cpp and work across model families.
+For a template that ends the prompt with an open `<think>` block, use
+the following settings.
+
+```python
+reply = model.create_chat_completion(
+    messages=[{"role": "user", "content": "Why do leap years exist?"}],
+    chat_template_kwargs={"enable_thinking": True},
+    reasoning_format="deepseek",
+    reasoning_start_in_prompt=True,
+    max_tokens=1024,
+)
+message = reply["choices"][0]["message"]
+print(message.get("reasoning_content", ""))
+print(message["content"])
+```
+
+- If the model generates both markers, leave `reasoning_start_in_prompt=False`.
+  Set `reasoning_start` and `reasoning_end` for other delimiters. Without an
+  opener, the reply stays in `content`.
+- If generation stops inside a block, partial reasoning stays in
+  `reasoning_content`. For streaming, collect both fields independently.
+  A marker can span chunks, and a single chunk can contain both fields.
+- Forced tool calls, assistant prefill and the dedicated ASR handler keep
+  their existing output formats. Raw `create_completion()` output is unchanged.
+
+**Template example.** In `auto` mode, the text Jinja handler recognizes
+[EXAONE 4.0](../../../vendor/llama.cpp/models/templates/LGAI-EXAONE-EXAONE-4.0-32B.jinja)
+with thinking enabled and [EXAONE Deep](../../../vendor/llama.cpp/models/templates/LGAI-EXAONE-EXAONE-Deep-32B.jinja).
+It splits only when the rendered prefix opens `<think>` or `<thought>`,
+respectively. Other templates keep inline output by default. Use explicit
+settings for custom templates.
+
 #### Reasoning tags and token budgets
 
 `max_tokens` covers the entire reply. `reasoning_budget` limits the first
@@ -665,12 +720,15 @@ requests thinking but leaves the assistant block unopened.
 <details>
 <summary>Inkling 2 Mini example and shared closing tag</summary>
 
-Inkling uses `<|end_message|>` for both reasoning and the answer. Two
-closing tags can be normal. Avoid using this marker as a global `stop`.
+Inkling uses `<|end_message|>` for both reasoning and the answer. With
+`reasoning_format="deepseek"`, the first closing tag ends the reasoning
+block. A second closing tag can remain in `content`. Avoid using this marker
+as a global `stop`, which would cut off the answer.
 
 ```python
 response = llm.create_chat_completion(
     messages=messages,
+    reasoning_format="deepseek",
     reasoning_start="<|content_thinking|>",
     reasoning_end="<|end_message|>",
     reasoning_start_in_prompt=False,
@@ -1107,6 +1165,12 @@ slower workers can limit gains. [Benchmark details](../modules/LlamaSpeculative.
 For a **10,240-token prompt**, the 3 GiB cache gave the fastest first
 response. The 24 GiB cache was fastest on follow-ups that reused the prompt.
 The 4.5 GiB setting is a starting point for mixed workloads.
+
+The results below are for CUDA. With pinned host experts, Vulkan can also
+look up cached experts on the GPU for batches of up to eight tokens.
+Setting `moe_cache_cpu_share` above zero keeps Vulkan lookups on the host.
+See the [native MoE cache guide](../../../vendor/llama.cpp/docs/moe-cache.md)
+for backend requirements.
 
 | Workload | `n_cpu_moe` | `moe_cache_size` | `moe_cache_cpu_share` | First turn | Follow-up |
 | --- | ---: | ---: | ---: | ---: | ---: |

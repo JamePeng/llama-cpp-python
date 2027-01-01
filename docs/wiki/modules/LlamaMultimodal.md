@@ -2,7 +2,7 @@
 title: Llama Multimodal
 module_name: llama_cpp.llama_multimodal
 source_file: llama_cpp/llama_multimodal.py
-last_updated: 2026-12-18
+last_updated: 2027-01-01
 version_target: "latest"
 ---
 
@@ -82,6 +82,9 @@ path determines which decoder sees the original file.
 | --- | --- |
 | Default chat `image_url` | Pillow opens the image, composites transparency onto a light or dark background when needed, and sends RGB JPEG bytes to MTMD. |
 | `tokenize()`, `tokenize_parts()` or image-capable `create_decision()` | MTMD receives the original encoded image. Wuffs reads JPEG, PNG, GIF, BMP, TGA and binary PPM/PGM. WebP goes through the [video decoder](MTMDCppBindings.md#media-decoding-options) as a single frame. |
+
+Resize images above [67,108,864 source pixels](MTMDCppBindings.md#media-decoding-options)
+before loading them. Changing the visual token budget cannot reduce the source size.
 
 For example, a WebP file that Pillow can open works in chat without FFmpeg.
 Passing the same WebP bytes directly to MTMD requires a video decoder.
@@ -282,7 +285,15 @@ finally:
 | `chat_format=None` | Use the model's default template. Pass this explicitly: the constructor requires the argument. |
 | `chat_template_name="name"` | Select a named model template; if unavailable, try the default. |
 | `chat_format=template_text` | Use this Jinja source directly; it takes precedence over model templates. Read a file with `Path(...).read_text(encoding="utf-8")`. |
-| `extra_template_arguments={...}` | Supply template-specific flags; their meaning depends on that template. |
+| `extra_template_arguments={...}` | Set default Jinja variables on the handler. |
+
+Override a default for a single call with
+`llm.create_chat_completion(messages=messages, chat_template_kwargs={"reasoning_effort": "high"})`.
+The [request variables](../core/Llama.md#per-request-template-variables) take
+precedence during rendering. The next call uses the handler defaults again.
+To separate tagged reasoning from the answer, pass
+[`reasoning_format="deepseek"`](../core/Llama.md#reasoning-output) directly
+to `create_chat_completion()`. MTMD keeps its existing output by default.
 
 If the model has no usable stored template, the handler falls back to the
 built-in MTMD chat template. Supply the correct template when the fallback does
@@ -884,7 +895,7 @@ model-specific handlers with a built-in `CHAT_FORMAT` in the current source:
 | `MiniCPMv26ChatHandler`, `MiniCPMv45ChatHandler`, `MiniCPMV46ChatHandler` | MiniCPM-V version-specific templates. |
 | `Gemma3ChatHandler`, `Gemma4ChatHandler` | Gemma turn formats. |
 | `GLM41VChatHandler`, `GLM46VChatHandler` | GLM vision templates. |
-| `GraniteDoclingChatHandler` | Granite Docling document prompts. |
+| `GraniteDoclingChatHandler` | Granite Docling document prompts. The native projector now handles V2 tiles, but the Granite graph skips V2 MTP layers. Verify the prompt template for your checkpoint. |
 | `LFM2VLChatHandler`, `LFM25VLChatHandler` | LFM vision templates. |
 | `PaddleOCRChatHandler` | PaddleOCR task prompts. |
 | `Qwen25VLChatHandler`, `Qwen3VLChatHandler`, `Qwen35ChatHandler` | Qwen vision/chat templates. |
