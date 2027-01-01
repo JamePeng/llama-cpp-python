@@ -436,8 +436,8 @@ def test_chat_prefill_success_hands_off_rebuilt_prompt(chat_prefill, mode, embed
             llm._ctx.memory_seq_rm.assert_called_once_with(0, 2, -1)
 
 
-def test_chat_media_prefill_and_generation_share_options(chat_prefill):
-    from llama_cpp import Llama
+def test_chat_media_prefill_and_generation_share_options(chat_prefill, monkeypatch):
+    from llama_cpp import Llama, llama_chat_format, llama_multimodal
 
     handler, llm, backend = chat_prefill
     llm.chat_handler = handler
@@ -455,8 +455,11 @@ def test_chat_media_prefill_and_generation_share_options(chat_prefill):
                    min_keep=3, grammar_lazy=True, active_loras=[{"name": "a"}], control_vector={"data": [1.]})
     messages = [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "prefix"}]
     assert Llama.create_chat_completion(llm, messages=messages, assistant_prefill=True,
-                                        add_generation_prompt=False, **options) == "completed"
+                                        add_generation_prompt=False, chat_template_kwargs={"enable_thinking": False},
+                                        **options) == "completed"
     prompt = handler._process_mtmd_prompt.call_args.kwargs
+    assert prompt["chat_template_kwargs"] == {"enable_thinking": False}
+    assert "chat_template_kwargs" not in llm.create_completion.call_args.kwargs
     assert prompt["assistant_prefix"] == "prefix" and not prompt["add_generation_prompt"]
     assert prompt["messages"][-1]["role"] == "user" and len(messages) == 2
     llm.reset.assert_called_once()
@@ -464,6 +467,18 @@ def test_chat_media_prefill_and_generation_share_options(chat_prefill):
     llm._apply_eval_adapters.assert_called_once_with(options["active_loras"], options["control_vector"])
     llm.eval.assert_called_once_with([8], active_loras=options["active_loras"], control_vector=options["control_vector"])
     assert {k: llm.create_completion.call_args.kwargs[k] for k in options} == options
+
+    monkeypatch.setattr(llama_multimodal, "_convert_completion_to_chat", llama_chat_format._convert_completion_to_chat)
+    llm.create_completion.return_value = dict(id="1", created=0, model="test", usage={},
+        choices=[dict(text="why[/r]answer", logprobs=None, finish_reason="stop")])
+    for mode, expected in (("deepseek", ("why", "answer")), ("auto", (None, "why[/r]answer"))):
+        response = Llama.create_chat_completion(
+            llm, messages[:1], reasoning_format=mode, reasoning_start="[r]",
+            reasoning_end="[/r]", reasoning_start_in_prompt=True,
+        )
+        message = response["choices"][0]["message"]
+        assert (message.get("reasoning_content"), message["content"]) == expected
+        assert "reasoning_format" not in llm.create_completion.call_args.kwargs
 
 
 @pytest.mark.parametrize("restore", [True, False])
@@ -1155,6 +1170,13 @@ def test_mtmd_tokenize_video_policy_and_cleanup(make_handler, mtmd, monkeypatch,
             pass
         assert freed == [4, 2, 3]
         freed.clear()
+    monkeypatch.setattr(mtmd, "mtmd_helper_bitmap_init_from_buf",
+                        Mock(return_value=SimpleNamespace(bitmap=None, video_ctx=3)))
+    with pytest.raises(ValueError, match="67,108,864 pixels"), request(allow_video=True):
+        pass
+    assert freed == [3]
+    freed.clear()
+    monkeypatch.setattr(mtmd, "mtmd_helper_bitmap_init_from_buf", load)
     monkeypatch.setattr(handler, "is_support_video", False)
     with pytest.raises(ValueError, match="does not support video"), request(allow_video=True):
         pass
@@ -1403,6 +1425,13 @@ def test_mtmd_chat_constructor_preserves_template_options(tmp_path):
     try:
         assert isinstance(handler, multimodal.MTMDBaseHandler)
         assert handler.chat_template.render(**handler.extra_template_arguments) == "custom: hello"
+        handler.mtmd_eos_token = handler.mtmd_bos_token = ""
+        handler.media_marker = "<marker>"
+        handler._chat_format_parser_tags = []
+        assert handler._render_and_replace_media([], [], chat_template_kwargs={"value": "request"}) == "custom: request"
+        assert handler._render_mtmd_prompt([]) == "custom: hello"
+        with pytest.raises(ValueError, match="cannot override tools"):
+            handler._render_mtmd_prompt([], chat_template_kwargs={"tools": []})
         arguments["value"] = "changed"
         assert handler.extra_template_arguments == {"value": "hello"}
     finally:
@@ -1626,7 +1655,7 @@ def test_media_cache_token_checks_full_identity_on_hash_collision(chunk_ledger, 
     assert -(2**31) <= second < first < 0
 
 
-def test_mtmd_base_image_loader_uses_subclass_byte_loader():
+def test_mtmd_base_image_loader_uses_subclass_byte_loader(monkeypatch):
     import io
     from PIL import Image
     multimodal = importlib.import_module("llama_cpp.llama_multimodal")
@@ -1645,6 +1674,13 @@ def test_mtmd_base_image_loader_uses_subclass_byte_loader():
         assert image.format == "JPEG"
         assert image.mode == "RGB"
         assert image.size == (2, 2)
+
+    oversized = Mock(size=(8192, 8193))
+    monkeypatch.setattr(Image, "open", Mock(return_value=oversized))
+    with pytest.raises(ValueError, match="8192 x 8193.*67,108,864"):
+        CustomMediaHandler._load_image("custom-image")
+    oversized.close.assert_called_once()
+    oversized.convert.assert_not_called()
 
 
 @pytest.fixture

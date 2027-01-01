@@ -619,6 +619,60 @@ def test_chat_completion_options_reach_text_and_tool_handlers():
     assert len(messages) == 2
 
 
+def test_chat_reasoning_formats_and_stream_boundaries():
+    templates = Path(__file__).resolve().parents[1] / "vendor/llama.cpp/models/templates"
+    llm = SimpleNamespace(verbose=False, _require_model_operation=Mock(), tokenize=Mock(return_value=[1]))
+    messages = [{"role": "user", "content": "Hi"}]
+
+    def reply(text, finish="stop"):
+        return dict(id="1", created=0, model="test", usage={},
+                    choices=[dict(text=text, logprobs=None, finish_reason=finish)])
+
+    def check(text, thought, answer, **options):
+        llm.create_completion = Mock(return_value=reply(text))
+        result = llama_cpp.Llama.create_chat_completion(llm, messages, **options)
+        message = result["choices"][0]["message"]
+        assert (message.get("reasoning_content"), message["content"]) == (thought, answer)
+        if thought is None:
+            assert "reasoning_content" not in message
+        sent = llm.create_completion.call_args.kwargs
+        assert not {"reasoning_format", "chat_template_kwargs", "enable_thinking"} & sent.keys()
+        llm.create_completion.return_value = iter([reply(ch, None) for ch in text] + [reply("")])
+        stream = llama_cpp.Llama.create_chat_completion(llm, messages, stream=True, **options)
+        chunks = [chunk["choices"][0] for chunk in stream]
+        assert chunks[0]["delta"]["role"] == "assistant" and chunks[-1]["finish_reason"] == "stop"
+        if options.get("reasoning_format") == "deepseek-legacy":
+            thought, answer = None, text
+        for field, value in (("reasoning_content", thought), ("content", answer)):
+            assert "".join(c["delta"].get(field, "") for c in chunks) == (value or "")
+        return sent
+
+    llm.chat_handler = Jinja2ChatFormatter("{{ messages[0].content }}", "", "").to_chat_handler()
+    raw = "<think>why</think>answer"
+    check(raw, None, raw)
+    check(raw, "why", "answer", reasoning_format="deepseek-legacy")
+    check("why</think>answer", "why", "answer", reasoning_format="deepseek", reasoning_start_in_prompt=True)
+    check("a[[思考]]b[[c]]", "思考", "ab[[c]]", reasoning_format="deepseek",
+          reasoning_start="[[", reasoning_end="]]")
+    check("partial<th", None, "partial<th", reasoning_format="deepseek")
+    check("<think>partial</th", "partial</th", "", reasoning_format="deepseek")
+    with pytest.raises(ValueError, match="reasoning_format"):
+        llama_cpp.Llama.create_chat_completion(llm, messages, reasoning_format="invalid")
+
+    for name, tag in (("4.0", "think"), ("Deep", "thought")):
+        template = (templates / f"LGAI-EXAONE-EXAONE-{name}-32B.jinja").read_text(encoding="utf-8")
+        llm.chat_handler = Jinja2ChatFormatter(template, "", "").to_chat_handler()
+        options = {"enable_thinking": True}
+        text = f"one\ntwo\n</{tag}>\n\nanswer"
+        sent = check(text, "one\ntwo", "answer", chat_template_kwargs=options)
+        assert sent["reasoning_end"] == f"</{tag}>" and sent["reasoning_start_in_prompt"]
+        check(text, None, text, chat_template_kwargs=options, reasoning_format="none")
+        if name == "4.0":
+            check("answer", None, "answer")
+            assert llm.tokenize.call_args.args[0].endswith(b"</think>\n\n")
+        assert options == {"enable_thinking": True}
+
+
 def test_server_penalty_window_and_chat_response():
     pydantic = pytest.importorskip("pydantic", minversion="2")
     from llama_cpp.llama_types import ChatCompletionResponseMessage
@@ -626,6 +680,13 @@ def test_server_penalty_window_and_chat_response():
 
     message = {"role": "assistant", "content": "ok"}
     assert pydantic.TypeAdapter(ChatCompletionResponseMessage).validate_python(message) == message
+    variables = {"enable_thinking": False, "reasoning_effort": "high"}
+    assert CreateChatCompletionRequest(chat_template_kwargs=variables).model_dump()["chat_template_kwargs"] == variables
+    with pytest.raises(ValueError, match="cannot override messages"):
+        CreateChatCompletionRequest(chat_template_kwargs={"messages": []})
+    assert CreateChatCompletionRequest().reasoning_format == "auto"
+    with pytest.raises(ValueError, match="reasoning_format"):
+        CreateChatCompletionRequest(reasoning_format="invalid")
 
     assert CreateCompletionRequest(prompt=[]).prompt == ""
     assert CreateCompletionRequest(prompt=["Hi"]).prompt == "Hi"
