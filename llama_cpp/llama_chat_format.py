@@ -132,15 +132,15 @@ class LlamaChatCompletionHandler(Protocol):
         assistant_prefill: bool = False,
         # Reasoning Budget Params
         #
-        # Generic first-reasoning-block budget control. These parameters are
-        # passed through to llama.create_completion() without model-specific
-        # inference or template guessing.
+        # Generic first-reasoning-block budget control.
         reasoning_budget: int = -1,
         reasoning_start: str = "<think>",
         reasoning_end: str = "</think>",
         reasoning_budget_message: Optional[str] = None,
         reasoning_start_in_prompt: bool = False,
         reasoning_start_max_tokens: Optional[int] = 32,
+        chat_template_kwargs: Optional[Dict[str, Any]] = None,
+        reasoning_format: llama_types.ChatReasoningFormat = "auto",
         **kwargs,  # type: ignore
     ) -> Union[
         llama_types.CreateChatCompletionResponse,
@@ -531,10 +531,130 @@ def _convert_text_completion_logprobs_to_chat(
         "refusal": None,
     }
 
+
+@dataclasses.dataclass(frozen=True)
+class _ReasoningTemplate:
+    """Markers and framing for a template that opens reasoning in the prompt."""
+
+    start: str
+    end: str
+    prompt_suffix: str = "\n"
+    before_end: str = "\n"
+    after_end: str = "\n\n"
+
+    def matches(self, prompt: str, start: str, end: str) -> bool:
+        """Honor explicit tag overrides and templates that closed the block."""
+        return (
+            (start, end) in (("<think>", "</think>"), (self.start, self.end))
+            and prompt.endswith(self.start + self.prompt_suffix)
+        )
+
+
+def _detect_reasoning_template(source: str) -> Optional[_ReasoningTemplate]:
+    """Match known template signatures once, as in common/chat-diff-analyzer.cpp."""
+    # EXAONE Deep and 4.0. A literal tag alone does not opt other models in.
+    if "content.split('</thought>')" in source:
+        return _ReasoningTemplate("<thought>", "</thought>")
+    if "if (not skip_think and loop.last) and reasoning_content is defined" in source:
+        return _ReasoningTemplate("<think>", "</think>")
+    return None
+
+
+class _ReasoningParser:
+    """Split the first tagged block from decoded text, with bounded per-request state."""
+
+    def __init__(
+        self, start: str, end: str, *, in_prompt: bool,
+        template: Optional[_ReasoningTemplate] = None,
+    ):
+        self.start = "" if in_prompt else start
+        self.end = end
+        self.pending = ""
+        self.before_end = template.before_end if template else ""
+        self.after_end = template.after_end if template else ""
+
+    def _take(self, text: str, marker: str, final: bool, prefix: str = "") -> Tuple[str, str, bool]:
+        """Retain only a suffix that can still become a marker or its framing."""
+        if self.pending:
+            text = self.pending + text
+            self.pending = ""
+        before, found, after = text.partition(marker)
+        if found:
+            return before.removesuffix(prefix), after, True
+        if final:
+            return text, "", False
+
+        # Only inspect the last marker-length characters. Markers can overlap
+        # themselves and need not begin with '<' or fit inside one token.
+        pos = text.find(marker[0], max(0, len(text) - len(marker) + 1))
+        while pos >= 0 and not marker.startswith(text[pos:]):
+            pos = text.find(marker[0], pos + 1)
+        if pos < 0:
+            pos = len(text)
+        if prefix and text.endswith(prefix, 0, pos):
+            pos -= len(prefix)
+        self.pending = text[pos:]
+        return text[:pos], "", False
+
+    def split(self, text: str, final: bool) -> Tuple[Optional[str], str]:
+        """Return (reasoning, content). None means no reasoning block was seen."""
+        # Most streamed pieces contain neither a marker nor its framing.
+        if not self.pending:
+            if self.start:
+                if self.start[0] not in text:
+                    return None, text
+            elif self.end:
+                if self.end[0] not in text and not (self.before_end and text.endswith(self.before_end)):
+                    return text, ""
+            elif not self.after_end:
+                return None, text
+        content = ""
+        if self.start:
+            content, text, opened = self._take(text, self.start, final)
+            if not opened:
+                return None, content
+            self.start = ""
+
+        thought = None
+        if self.end:
+            thought, text, closed = self._take(text, self.end, final, self.before_end)
+            if not closed:
+                return thought, content
+            self.end = ""
+        while self.after_end and text:
+            if text[0] != self.after_end[0]:
+                self.after_end = ""
+                break
+            self.after_end = self.after_end[1:]
+            text = text[1:]
+        return thought, content + text
+
+
+def _reasoning_parser(
+    mode: llama_types.ChatReasoningFormat, start: str, end: str, in_prompt: bool,
+    stream: bool, template: Optional[_ReasoningTemplate] = None,
+) -> Optional[_ReasoningParser]:
+    """Select output formatting separately from token preservation and sampling."""
+    if mode == "auto" and template is None:
+        return None
+    if mode == "none" or (mode == "deepseek-legacy" and stream):
+        return None
+    if not start or not end:
+        raise ValueError("Reasoning separation requires non-empty reasoning_start and reasoning_end")
+    return _ReasoningParser(start, end, in_prompt=in_prompt, template=template)
+
+
 def _convert_text_completion_to_chat(
     completion: llama_types.Completion,
+    reasoning: Optional[_ReasoningParser] = None,
 ) -> llama_types.ChatCompletion:
     assert "usage" in completion
+    text = completion["choices"][0]["text"]
+    message: llama_types.ChatCompletionResponseMessage = {"role": "assistant", "content": text}
+    if reasoning is not None:
+        thought, message["content"] = reasoning.split(text, final=True)
+        if thought is not None:
+            message["reasoning_content"] = thought
     return {
         "id": "chat" + completion["id"],
         "object": "chat.completion",
@@ -543,10 +663,7 @@ def _convert_text_completion_to_chat(
         "choices": [
             {
                 "index": 0,
-                "message": {
-                    "role": "assistant",
-                    "content": completion["choices"][0]["text"],
-                },
+                "message": message,
                 "logprobs": _convert_text_completion_logprobs_to_chat(completion["choices"][0]["logprobs"]),
                 "finish_reason": completion["choices"][0]["finish_reason"],
             }
@@ -557,6 +674,7 @@ def _convert_text_completion_to_chat(
 
 def _convert_text_completion_chunks_to_chat(
     chunks: Iterator[llama_types.CreateCompletionStreamResponse],
+    reasoning: Optional[_ReasoningParser] = None,
 ) -> Iterator[llama_types.ChatCompletionChunk]:
     for i, chunk in enumerate(chunks):
         if i == 0:
@@ -576,6 +694,18 @@ def _convert_text_completion_chunks_to_chat(
                     }
                 ],
             }
+        choice = chunk["choices"][0]
+        final = choice["finish_reason"] is not None
+        delta: llama_types.ChatCompletionStreamResponseDelta
+        if reasoning is None:
+            delta = {} if final else {"content": choice["text"]}
+        else:
+            delta = {}
+            thought, content = reasoning.split(choice["text"], final)
+            if thought:
+                delta["reasoning_content"] = thought
+            if content:
+                delta["content"] = content
         yield {
             "id": "chat" + chunk["id"],
             "model": chunk["model"],
@@ -584,15 +714,9 @@ def _convert_text_completion_chunks_to_chat(
             "choices": [
                 {
                     "index": 0,
-                    "delta": (
-                        {
-                            "content": chunk["choices"][0]["text"],
-                        }
-                        if chunk["choices"][0]["finish_reason"] is None
-                        else {}
-                    ),
-                    "logprobs": _convert_text_completion_logprobs_to_chat(chunk["choices"][0]["logprobs"]),
-                    "finish_reason": chunk["choices"][0]["finish_reason"],
+                    "delta": delta,
+                    "logprobs": _convert_text_completion_logprobs_to_chat(choice["logprobs"]),
+                    "finish_reason": choice["finish_reason"],
                 }
             ],
         }
@@ -604,15 +728,16 @@ def _convert_completion_to_chat(
         Iterator[llama_types.CreateCompletionStreamResponse],
     ],
     stream: bool = False,
+    reasoning: Optional[_ReasoningParser] = None,
 ) -> Union[
     llama_types.CreateChatCompletionResponse, Iterator[llama_types.ChatCompletionChunk]
 ]:
     if stream:
         chunks: Iterator[llama_types.CreateCompletionStreamResponse] = completion_or_chunks  # type: ignore
-        return _convert_text_completion_chunks_to_chat(chunks)
+        return _convert_text_completion_chunks_to_chat(chunks, reasoning)
     else:
         completion: llama_types.Completion = completion_or_chunks  # type: ignore
-        return _convert_text_completion_to_chat(completion)
+        return _convert_text_completion_to_chat(completion, reasoning)
 
 
 def _convert_completion_to_chat_function(
@@ -792,6 +917,23 @@ def _convert_completion_to_chat_function(
         return _stream_response_to_function_stream(chunks)
 
 
+_RESERVED_TEMPLATE_KEYS = frozenset({
+    "self", "messages", "functions", "function_call", "tools", "tool_choice",
+    "add_generation_prompt", "bos_token", "eos_token", "raise_exception", "strftime_now",
+})
+
+
+def _validate_chat_template_kwargs(options: Optional[Dict[str, Any]]) -> None:
+    """Keep request variables separate from the handler's prompt inputs."""
+    if options is None:
+        return
+    if not isinstance(options, dict) or not all(isinstance(k, str) for k in options):
+        raise ValueError("chat_template_kwargs must be a dictionary with string keys")
+    conflicts = _RESERVED_TEMPLATE_KEYS.intersection(options)
+    if conflicts:
+        raise ValueError("chat_template_kwargs cannot override " + ", ".join(sorted(conflicts)))
+
+
 def _chat_completion_options(kwargs: Dict[str, Any]) -> Dict[str, Any]:
     """Forward completion options only. Keep template and handler options local."""
     keys = (
@@ -824,6 +966,11 @@ def _split_assistant_prefill(messages, enabled: bool, verbose: bool):
 def chat_formatter_to_chat_completion_handler(
     chat_formatter: ChatFormatter,
 ) -> LlamaChatCompletionHandler:
+    template = (
+        _detect_reasoning_template(chat_formatter.template)
+        if isinstance(chat_formatter, Jinja2ChatFormatter) else None
+    )
+
     def chat_completion_handler(
         *,
         llama: llama_core.Llama,
@@ -870,15 +1017,15 @@ def chat_formatter_to_chat_completion_handler(
         assistant_prefill: bool = False,
         # Reasoning Budget Params
         #
-        # Generic first-reasoning-block budget control. These parameters are
-        # passed through to llama.create_completion() without model-specific
-        # inference or template guessing.
+        # Generic first-reasoning-block budget control.
         reasoning_budget: int = -1,
         reasoning_start: str = "<think>",
         reasoning_end: str = "</think>",
         reasoning_budget_message: Optional[str] = None,
         reasoning_start_in_prompt: bool = False,
         reasoning_start_max_tokens: Optional[int] = 32,
+        chat_template_kwargs: Optional[Dict[str, Any]] = None,
+        reasoning_format: llama_types.ChatReasoningFormat = "auto",
         **kwargs,  # type: ignore
     ) -> Union[
         llama_types.CreateChatCompletionResponse,
@@ -888,7 +1035,8 @@ def chat_formatter_to_chat_completion_handler(
         messages, partial_assistant_text = _split_assistant_prefill(
             messages, assistant_prefill, llama.verbose
         )
-        prompt_options = {}
+        _validate_chat_template_kwargs(chat_template_kwargs)
+        prompt_options = dict(chat_template_kwargs or {})
         if "add_generation_prompt" in kwargs:
             prompt_options["add_generation_prompt"] = kwargs["add_generation_prompt"]
         result = chat_formatter(
@@ -964,6 +1112,21 @@ def chat_formatter_to_chat_completion_handler(
                     print(str(e), file=sys.stderr)
                 grammar = _grammar_for_json()
 
+        reasoning = None
+        if tool is None and not assistant_prefill and (template or reasoning_format != "auto"):
+            active = None
+            if (
+                template and prompt_options.get("add_generation_prompt", True)
+                and template.matches(result.prompt, reasoning_start, reasoning_end)
+            ):
+                active = template
+                reasoning_start, reasoning_end = template.start, template.end
+                reasoning_start_in_prompt = True
+            reasoning = _reasoning_parser(
+                reasoning_format, reasoning_start, reasoning_end,
+                reasoning_start_in_prompt, stream, active,
+            )
+
         completion_or_chunks = llama.create_completion(
             **_chat_completion_options(kwargs),
             prompt=prompt,
@@ -1011,7 +1174,7 @@ def chat_formatter_to_chat_completion_handler(
             return _convert_completion_to_chat_function(
                 tool_name, completion_or_chunks, stream
             )
-        return _convert_completion_to_chat(completion_or_chunks, stream=stream)
+        return _convert_completion_to_chat(completion_or_chunks, stream=stream, reasoning=reasoning)
 
     return chat_completion_handler
 

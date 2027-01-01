@@ -4531,6 +4531,8 @@ prompt: The prompt to generate text from.
         reasoning_budget_message: Optional[str] = None,
         reasoning_start_in_prompt: bool = False,
         reasoning_start_max_tokens: Optional[int] = 32,
+        chat_template_kwargs: Optional[Dict[str, Any]] = None,
+        reasoning_format: ChatReasoningFormat = "auto",
     ) -> Union[
         CreateChatCompletionResponse, Iterator[CreateChatCompletionStreamResponse]
     ]:
@@ -4540,6 +4542,11 @@ prompt: The prompt to generate text from.
             messages: A list of messages to generate a response for.
             assistant_prefill: Continue the final assistant text after rendering the preceding history.
             add_generation_prompt: Request an assistant prefix from templates that support it.
+            chat_template_kwargs: Per-request Jinja variables such as enable_thinking
+                and reasoning_effort. These override template defaults for this call only.
+            reasoning_format: "auto" preserves the template's default output. Use
+                "none" for inline text, "deepseek" to split the first tagged block
+                into reasoning_content, or "deepseek-legacy" to split only non-streaming replies.
             functions: A list of functions to use for the chat completion.
             function_call: A function call to use for the chat completion.
             tools: A list of tools to use for the chat completion.
@@ -4610,6 +4617,14 @@ prompt: The prompt to generate text from.
             or self._chat_handlers.get(self.chat_format)
             or llama_chat_format.get_chat_completion_handler(self.chat_format)
         )
+        # Do not add new default arguments to existing custom handlers.
+        chat_options: Dict[str, Any] = {}
+        if chat_template_kwargs is not None:
+            chat_options["chat_template_kwargs"] = chat_template_kwargs
+        if reasoning_format != "auto":
+            if reasoning_format not in typing.get_args(ChatReasoningFormat):
+                raise ValueError(f"Unknown reasoning_format: {reasoning_format!r}")
+            chat_options["reasoning_format"] = reasoning_format
         return handler(
             llama=self,
             messages=messages,
@@ -4659,6 +4674,7 @@ prompt: The prompt to generate text from.
             control_vector=control_vector,
             assistant_prefill=assistant_prefill,
             add_generation_prompt=add_generation_prompt,
+            **chat_options,
             reasoning_budget=reasoning_budget,
             reasoning_start=reasoning_start,
             reasoning_end=reasoning_end,

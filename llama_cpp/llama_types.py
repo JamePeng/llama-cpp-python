@@ -16,6 +16,9 @@ from typing_extensions import TypedDict, NotRequired, Literal
 # JsonType = Union[None, int, str, bool, List["JsonType"], Dict[str, "JsonType"]]
 JsonType = Union[None, int, str, bool, List[Any], Dict[str, Any]]
 
+# Names accepted by llama.cpp's common_reasoning_format_from_name().
+ChatReasoningFormat = Literal["auto", "none", "deepseek", "deepseek-legacy"]
+
 
 class EmbeddingUsage(TypedDict):
     prompt_tokens: int
