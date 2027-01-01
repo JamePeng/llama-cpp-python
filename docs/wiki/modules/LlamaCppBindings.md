@@ -2,7 +2,7 @@
 title: llama.cpp ctypes Bindings
 module_name: llama_cpp.llama_cpp
 source_file: llama_cpp/llama_cpp.py
-last_updated: 2026-12-31
+last_updated: 2027-01-01
 version_target: "latest"
 ---
 
@@ -385,8 +385,10 @@ LLAMA_API bool llama_dfly_draft(llama_context * ctx, std::vector<llama_dfly_requ
   and `pos` per sequence. Copy each request's token and confidence vectors
   into caller-owned buffers with per-sequence counts.
 
-Python recognizes [`draft-dfly`](LlamaSpeculative.md#speculativetype) for
-configuration only. The bridge and DFly2 engine are pending.
+Native HY4 Flash DFly2 now allows a quantized target KV cache and an
+`mmproj`. It still requires causal attention and a dedicated draft model.
+Python recognizes [`draft-dfly`](LlamaSpeculative.md#speculativetype) but
+rejects execution until the bridge and DFly2 engine are available.
 
 ### Internal GGUF writer
 

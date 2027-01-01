@@ -2,7 +2,7 @@
 title: MTMD ctypes Bindings
 module_name: llama_cpp.mtmd_cpp
 source_file: llama_cpp/mtmd_cpp.py
-last_updated: 2026-12-31
+last_updated: 2027-01-01
 version_target: "latest"
 ---
 
@@ -65,6 +65,17 @@ succeeds, pass `mtmd_get_output_embd(ctx)` directly to the decode helper.
 The returned buffer already includes the padding.
 
 ## Media decoding options
+
+The native helper limits each source image or video frame to **67,108,864
+pixels** (`width × height`). An 8192 × 8192 image fits. Resize larger sources
+before submitting them. Lowering `image_max_tokens` controls the projector's
+token budget and cannot bypass the decoder limit. The default chat loader
+checks the Pillow header before compositing or encoding the image.
+
+MTMD now keeps different preprocessed image shapes in separate batches,
+even when their token grids match. Use `mtmd_image_tokens_get_decoder_pos()`
+for positions. The deprecated `get_nx` and `get_ny` queries can return
+the flattened token count and 1 for normal and SenseNova U1 positions.
 
 In 0.4.11, MTMD switched from `stb_image` to Wuffs for JPEG, PNG, GIF, BMP,
 TGA and binary PNM images (PPM P6 and PGM P5). The ctypes signatures and
