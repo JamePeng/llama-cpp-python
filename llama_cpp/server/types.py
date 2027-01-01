@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from typing import List, Optional, Union, Dict
+from typing import Any, List, Optional, Union, Dict
 from typing_extensions import TypedDict, Literal
 
 from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
 import llama_cpp
+from llama_cpp.llama_chat_format import _validate_chat_template_kwargs
 
 
 model_field = Field(
@@ -235,6 +236,24 @@ class ChatCompletionRequestMessage(BaseModel):
 
 
 class CreateChatCompletionRequest(_CompletionRequest):
+    reasoning_format: llama_cpp.ChatReasoningFormat = Field(
+        "auto", description="How chat responses expose tagged reasoning in message and delta fields."
+    )
+    reasoning_start: str = Field("<think>", min_length=1, description="Opening reasoning marker.")
+    reasoning_end: str = Field("</think>", min_length=1, description="Closing reasoning marker.")
+    reasoning_start_in_prompt: bool = Field(
+        False, description="The rendered prompt already opened the reasoning block."
+    )
+    chat_template_kwargs: Optional[Dict[str, Any]] = Field(
+        None, description="Request-specific Jinja variables such as enable_thinking or reasoning_effort."
+    )
+
+    @field_validator("chat_template_kwargs")
+    @classmethod
+    def validate_chat_template_kwargs(cls, value):
+        _validate_chat_template_kwargs(value)
+        return value
+
     messages: List[llama_cpp.ChatCompletionRequestMessage] = Field(
         default=[], description="A list of messages to generate completions for."
     )
