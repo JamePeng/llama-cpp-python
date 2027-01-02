@@ -1172,9 +1172,13 @@ def test_mtmd_tokenize_video_policy_and_cleanup(make_handler, mtmd, monkeypatch,
         freed.clear()
     monkeypatch.setattr(mtmd, "mtmd_helper_bitmap_init_from_buf",
                         Mock(return_value=SimpleNamespace(bitmap=None, video_ctx=3)))
-    with pytest.raises(ValueError, match="67,108,864 pixels"), request(allow_video=True):
+    with pytest.raises(ValueError, match="67,108,864 pixels") as error, request(allow_video=True):
         pass
-    assert freed == [3]
+    assert "seconds" not in str(error.value) and freed == [3]
+    freed.clear()
+    with pytest.raises(ValueError, match="WAV.*3600 seconds") as error:
+        handler._create_bitmap_from_bytes(b"RIFF....WAVE")
+    assert "pixels" not in str(error.value) and freed == [3]
     freed.clear()
     monkeypatch.setattr(mtmd, "mtmd_helper_bitmap_init_from_buf", load)
     monkeypatch.setattr(handler, "is_support_video", False)

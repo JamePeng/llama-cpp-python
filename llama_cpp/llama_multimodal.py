@@ -59,8 +59,9 @@ from llama_cpp.llama_chat_format import (
     Jinja2ChatFormatter,
 )
 
-# Mirror MTMD_HELPER_MAX_IMAGE_PIXELS in tools/mtmd/mtmd-helper.cpp.
+# Mirror the decoder limits in tools/mtmd/mtmd-helper.cpp for error messages.
 _MTMD_MAX_IMAGE_PIXELS = 64 * 1024 * 1024
+_MTMD_MAX_AUDIO_SECONDS = 3600
 
 
 @dataclass(frozen=True)
@@ -695,7 +696,7 @@ class MTMDBaseHandler:
 
         Supported formats:
           - Images: JPEG, PNG, GIF, BMP, TGA and binary PPM/PGM via Wuffs. WebP uses the video decoder.
-          - Audio (via miniaudio): wav, mp3, flac.
+          - Audio (via miniaudio): WAV, MP3, FLAC up to one hour per clip.
           - Video: uses a custom decoder, or MTMD_VIDEO with ffmpeg/ffprobe.
 
         Note:
@@ -743,13 +744,24 @@ class MTMDBaseHandler:
                 f"{self.log_prefix}(_create_bitmap_from_bytes): Failed to load media from bytes "
                 "(unsupported media format, corrupted data, or missing helper support)."
             )
-            if self.is_support_vision or self.is_support_video:
+            # A null bitmap carries no failure reason. Only suggest the limit
+            # for recognized audio, including TTS speaker references.
+            try:
+                audio_format = self.detect_audio_format(media_bytes)
+            except ValueError:
+                audio_format = None
+            if audio_format:
+                message += (
+                    f" Check the {audio_format.upper()} clip duration. The MTMD helper accepts "
+                    f"up to {_MTMD_MAX_AUDIO_SECONDS} seconds (1 hour) per audio clip."
+                )
+            elif self.is_support_vision or self.is_support_video:
                 message += (
                     " Check the source dimensions. The MTMD helper accepts at most "
                     f"{_MTMD_MAX_IMAGE_PIXELS:,} pixels per image or video frame."
                 )
-            if self.is_support_vision:
-                message += " For images, try JPEG, PNG, GIF, BMP, TGA or binary PPM/PGM. WebP requires a video decoder."
+                if self.is_support_vision:
+                    message += " For images, try JPEG, PNG, GIF, BMP, TGA or binary PPM/PGM. WebP requires a video decoder."
             raise ValueError(message)
 
         return wrapper.bitmap, wrapper.video_ctx
