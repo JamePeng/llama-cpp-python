@@ -66,6 +66,12 @@ The returned buffer already includes the padding.
 
 ## Media decoding options
 
+`mtmd_helper_bitmap_init_from_file` and `mtmd_helper_bitmap_init_from_buf`
+limit standalone audio to **3,600 seconds (1 hour)** per clip. The helper
+checks the decoded frame count before allocating the PCM buffer and returns
+a null bitmap if the clip is too long. The limit is fixed for both linear
+and sinc resampling. Video decoders handle soundtracks separately.
+
 The native helper limits each source image or video frame to **67,108,864
 pixels** (`width × height`). An 8192 × 8192 image fits. Resize larger sources
 before submitting them. Lowering `image_max_tokens` controls the projector's

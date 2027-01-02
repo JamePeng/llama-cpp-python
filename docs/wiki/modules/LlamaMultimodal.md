@@ -92,6 +92,13 @@ Convert unsupported formats such as PSD or HDR to PNG or JPEG before direct
 input. Changing the MIME type or file extension alone leaves the encoded
 bytes unchanged.
 
+### Audio inputs
+
+Keep each WAV, MP3 or FLAC clip within the [one-hour decoder limit](MTMDCppBindings.md#media-decoding-options).
+Split longer recordings before loading them. This limit also applies to
+`speaker_reference` audio for speech synthesis. A model's context window
+may require shorter clips.
+
 ### Image resolution and visual tokens
 
 Leave `image_max_tokens=-1` for ordinary image chat. MTMD uses the
