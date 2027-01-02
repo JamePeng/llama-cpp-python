@@ -244,6 +244,9 @@ class CreateChatCompletionRequest(_CompletionRequest):
     reasoning_start_in_prompt: bool = Field(
         False, description="The rendered prompt already opened the reasoning block."
     )
+    add_generation_prompt: bool = Field(
+        True, description="Request an assistant prefix from chat templates that support it."
+    )
     chat_template_kwargs: Optional[Dict[str, Any]] = Field(
         None, description="Request-specific Jinja variables such as enable_thinking or reasoning_effort."
     )

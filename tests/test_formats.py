@@ -681,10 +681,13 @@ def test_server_penalty_window_and_chat_response():
     message = {"role": "assistant", "content": "ok"}
     assert pydantic.TypeAdapter(ChatCompletionResponseMessage).validate_python(message) == message
     variables = {"enable_thinking": False, "reasoning_effort": "high"}
-    assert CreateChatCompletionRequest(chat_template_kwargs=variables).model_dump()["chat_template_kwargs"] == variables
-    with pytest.raises(ValueError, match="cannot override messages"):
-        CreateChatCompletionRequest(chat_template_kwargs={"messages": []})
-    assert CreateChatCompletionRequest().reasoning_format == "auto"
+    defaults = CreateChatCompletionRequest()
+    assert defaults.reasoning_format == "auto" and defaults.add_generation_prompt is True
+    body = CreateChatCompletionRequest(add_generation_prompt=False, chat_template_kwargs=variables).model_dump()
+    assert body["add_generation_prompt"] is False and body["chat_template_kwargs"] == variables
+    for key in ("messages", "add_generation_prompt"):
+        with pytest.raises(ValueError, match=f"cannot override {key}"):
+            CreateChatCompletionRequest(chat_template_kwargs={key: False})
     with pytest.raises(ValueError, match="reasoning_format"):
         CreateChatCompletionRequest(reasoning_format="invalid")
 
